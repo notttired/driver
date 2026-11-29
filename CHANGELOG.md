@@ -6,6 +6,12 @@ Each entry names its commit; the schema version it moved `driver.db` to is
 given where there was one. [docs/DESIGN.md](docs/DESIGN.md) has the reasoning
 behind each, [docs/API.md](docs/API.md) the wire contract.
 
+## 2026-11-29
+
+- **The BLOCKED column's retry covers threads** (`d6ee4ed`). `↻ retry N`
+  counted and retried only each job's first tab, so a thread that exited
+  or gave up stayed down. It now counts and retries every tab that needs it.
+
 ## 2026-11-27
 
 - **⌘⇧T brings back the tab you closed last, and tabs can be dragged**
