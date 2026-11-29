@@ -8,6 +8,10 @@ behind each, [docs/API.md](docs/API.md) the wire contract.
 
 ## 2026-11-29
 
+- **The first tab is a tab like any other** (`5953566`). Double-click renames it,
+  and STOP in the overlay stops the tab in view. Dragging a card to BLOCKED
+  stops every working tab, reactivate brings back every tab that was open at
+  DONE, and a fork copies every open tab with its name and place.
 - **The BLOCKED column's retry covers threads** (`d6ee4ed`). `↻ retry N`
   counted and retried only each job's first tab, so a thread that exited
   or gave up stayed down. It now counts and retries every tab that needs it.
