@@ -55,7 +55,9 @@ func TestPeers(t *testing.T) {
 	}
 	header := `{"type":"session","version":3,"id":"h"}` + "\n"
 	os.WriteFile(own, []byte(header+line("u1", "h", "user", "Go.")+line("a1", "u1", "assistant", "Done.")), 0o644)
-	st.UpdateJobFields(j.ID, j.Rev, map[string]any{"state": "blocked", "pi_session": own})
+	st.UpdateJobFields(j.ID, j.Rev, map[string]any{"state": "blocked"})
+	first := &store.Thread{JobID: j.ID, Name: "Multi", PiSession: own}
+	st.CreateThread(first)
 	ci := &store.Thread{JobID: j.ID, Name: "CI"}
 	st.CreateThread(ci)
 	cidir := filepath.Join(jobDir, "t1")
@@ -73,7 +75,7 @@ func TestPeers(t *testing.T) {
 	if code := call("GET", "/api/job/threads?"+q(cidir), "", &list); code != http.StatusOK || list.Self != ci.ID || len(list.Threads) != 2 || list.Threads[0].Name != "Multi" || list.Threads[1].Name != "CI" {
 		t.Fatalf("list from a thread: %d %+v", code, list)
 	}
-	if code := call("GET", "/api/job/threads?"+q(jobDir), "", &list); code != http.StatusOK || list.Self != 0 {
+	if code := call("GET", "/api/job/threads?"+q(jobDir), "", &list); code != http.StatusOK || list.Self != first.ID {
 		t.Fatalf("list from the job's pi: %d %+v", code, list)
 	}
 	if code := call("GET", "/api/job/threads?"+q("/nowhere"), "", nil); code != http.StatusNotFound {
@@ -107,7 +109,7 @@ func TestPeers(t *testing.T) {
 	if code := call("GET", "/api/job/threads/history?"+q(jobDir)+"&thread="+jsonInt(ci.ID), "", &hist); code != http.StatusOK || !strings.Contains(hist.Text, "user: And CI?") || !strings.Contains(hist.Text, "assistant: Green.") {
 		t.Fatalf("history: %d %+v", code, hist)
 	}
-	if code := call("GET", "/api/job/threads/history?"+q(cidir)+"&thread=0", "", &hist); code != http.StatusOK || strings.Contains(hist.Text, "And CI?") {
+	if code := call("GET", "/api/job/threads/history?"+q(cidir)+"&thread="+jsonInt(first.ID), "", &hist); code != http.StatusOK || strings.Contains(hist.Text, "And CI?") {
 		t.Fatalf("the job's own history: %d %+v", code, hist)
 	}
 	if code := call("GET", "/api/job/threads/history?"+q(jobDir)+"&thread=99", "", nil); code != http.StatusNotFound {

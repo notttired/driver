@@ -7,11 +7,10 @@ import (
 	"sort"
 )
 
-// Thread is one more pi on a job beside the job's own (the job row carries
-// the first thread: pi_session, tmux, started_at). Each has its own session
-// file, tmux session and status, in a dir of its own under the job dir.
-// ClosedAt set = its pi was closed; the row and its session file stay, so
-// what it said remains part of the job.
+// Thread is one pi on a job: a tab. Each has its own session file, tmux
+// session and status, in a dir of its own under the job dir. ClosedAt set =
+// its pi was closed; the row and its session file stay, so what it said
+// remains part of the job.
 type Thread struct {
 	ID          int64
 	JobID       int64
@@ -42,8 +41,8 @@ func (s *Store) CreateThread(t *Thread) (int64, error) {
 	if t.CreatedAt == 0 {
 		t.CreatedAt = now()
 	}
-	res, err := s.db.Exec(`INSERT INTO threads (job_id, name, pi_session, tmux, started_at, created_at, closed_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		t.JobID, t.Name, t.PiSession, t.Tmux, t.StartedAt, t.CreatedAt, t.ClosedAt)
+	res, err := s.db.Exec(`INSERT INTO threads (job_id, name, pi_session, tmux, started_at, created_at, closed_at, attention_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.JobID, t.Name, t.PiSession, t.Tmux, t.StartedAt, t.CreatedAt, t.ClosedAt, t.AttentionAt)
 	if err != nil {
 		return 0, fmt.Errorf("create thread on job %d: %w", t.JobID, err)
 	}

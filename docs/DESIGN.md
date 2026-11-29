@@ -83,8 +83,7 @@ usage, accounts, self-update) is left out on purpose.
   such cards read `✗ <error>` or `✕ exited`, the BLOCKED head carries
   `↻ retry N` for all of them, and the overlay a RETRY for one. The head
   counts tabs, not cards: every pi of the column's jobs whose tab is
-  `retryable`, each retried on its own (`/api/retry` for the job's own
-  pi, `/api/job/thread` `retry` for a thread).
+  `retryable`, each retried on its own (`/api/job/thread` `retry`).
 - Retry at start (2026-11-15): a shutdown or a logout kills every pi, and
   `driver serve` comes back at login to a board of `✕ exited` cards that sat
   there until each was retried by hand. Now the daemon retries them itself.
@@ -117,8 +116,8 @@ usage, accounts, self-update) is left out on purpose.
   lane returns its cards to their state columns too. The day-old-done sweep
   leaves parked cards alone.
 - Threads (2026-11-17): a job can carry more than one pi. The tabs above
-  the pane are its pis — the job's own first, then every thread opened with
-  `+`: a copy of the conversation in the current tab up to its finished work
+  the pane are its pis — the first, opened by START, then every thread
+  opened with `+`: a copy of the conversation in the current tab up to its finished work
   (`pi.ForkSessionFinished`: when the branch's last turn has no final answer
   yet, the copy ends at the last answer, so a thread opened mid-turn starts
   from settled ground rather than an unanswered prompt and tool calls in
@@ -144,27 +143,15 @@ usage, accounts, self-update) is left out on purpose.
   closes what is on top: the palette, a dialog, the thread tab in view
   (at once, as ✕ does — nothing is lost: the row and its conversation stay),
   else the job overlay; never the board. The first tab closes like the
-  rest while another is open: every job-level action (fork, retry,
-  reactivate, the record) works on the job's own pi, so closing it means
-  the next open thread takes that place — `CloseOwnThread` kills the own
-  session, keeps the old pi as a closed thread row (its session file where
-  it is, so it still speaks in the peer context), and moves the thread's
-  `pi_session`, `tmux` and `started_at` into the job row with its name as
-  `jobs.thread_name` (v11; `OwnName`: the tab's and pi's name, "" = the
-  job's; a fresh start clears it), the scanner's place in each session
-  following. The promoted pi keeps its `t<id>` dir: `OwnDir` is where the
-  own pi lives (its session file's dir), `JobDir` the job's root — the own
-  dir, or its parent when that is a thread's dir — which the threads' dirs
-  sit under. The last tab cannot be closed (⌘W on it closes the overlay). Driver.app
+  rest while another is open ("Every pi a tab" below). The last tab cannot
+  be closed (⌘W on it closes the overlay). Driver.app
   drops the File ▸ Close menu item (`CommandGroup(replacing: .saveItem)`)
   so the key reaches the page instead of closing the window — which the
   traffic light still does. ✕ closes a thread's pi; the row and its conversation stay
   (what it said is still part of the job: the tab goes, the record remains
-  readable). DONE closes every thread, CANCEL drops them. Every tab is
-  alike to the operator ("Every tab alike" below), though the job row still
-  stores the first. The daemon follows a thread's session file,
-  scans it for links (scan key `<job id>/t<thread id>`) and brings it back
-  at start as it does the job's. v10 adds `threads`.
+  readable). DONE closes every thread, CANCEL drops them. The daemon
+  follows each tab's session file, scans it for links (scan key `<job
+  id>/t<thread id>`) and brings it back at start. v10 adds `threads`.
 - Threads: shared context (2026-11-17). The threads hear each other, at the
   operator's pace. Every message the operator sends a thread arrives with
   what the other threads said since that thread last heard from them — the
@@ -211,30 +198,46 @@ usage, accounts, self-update) is left out on purpose.
   `/api/job/threads/rename`, which renames the asking pi's thread as a
   double-click does and answers the name pi's session takes
   (`ThreadPiName`, "<job> · <thread>", as at launch), which the extension
-  sets with `pi.setSessionName` so the footer follows the tab. The job's
-  own pi names the first tab: `jobs.thread_name`, the name a thread brings
-  when it takes the first tab's place (`OwnName`, `OwnPiName`), so the
-  card keeps the job's name and a fresh start clears the tab's.
-- Every tab alike (2026-11-29). The job row still carries one pi (the
-  first tab: `pi_session`, `tmux`, `thread_name`), but nothing the
-  operator does treats it apart. The per-tab verbs take it as tab 0
-  (`/api/job/thread` stop, retry, rename and close; in the service a nil
-  thread is the job's own, as `tabAction` has it). The job-level verbs act
-  on every tab: the card's stop (`/api/stop`, the working → blocked drag)
-  sends Escape to every tab that reads working (`workingTabs`); DONE
-  records the tabs it closes (kv `done-tabs:<job id>`) and reactivate
-  reopens them as ⌘⇧T does (`reopen`); a fork copies every open tab — a
-  whole copy of each conversation, as the job fork always made (`addThread`
-  with `pi.ForkSession`), its pi started, names and order kept, the first
-  tab's name too — and a done job's fork copies the tabs DONE recorded as
-  closed tabs recorded for its own reactivate. Moving every pi into
-  `threads` was weighed and left: it changes nothing the operator sees,
-  and the tab order, ⌘⇧T and the promotion on close already treat the
-  first tab's id as a tab.
+  sets with `pi.setSessionName` so the footer follows the tab. The first
+  tab names itself like any other; the card keeps the job's name.
+- Every pi a tab (2026-11-29). The job row carried the first pi
+  (`pi_session`, `tmux`, `thread_name`, `own_attention_at`) and every path
+  that touched a pi had a branch for it, which kept letting features miss
+  the threads (the BLOCKED head's retry, renaming the first tab). Now every
+  pi is a `threads` row and a job's tabs are its open rows, in the tab
+  order. START opens the first (`addThread` with no source, named as the
+  job, in `t<id>` under the job dir); the tick observes, rings, follows
+  and brings back each tab the same way, and `Observe` folds their
+  observations into the card's state (an open job with no tab reads
+  `exited`). The per-tab verbs take any tab; the last open tab cannot be
+  closed, whichever it is. The job-level verbs act on every tab: the
+  card's stop (`/api/stop`, the working → blocked drag) sends Escape to
+  every tab that reads working (`workingTabs`); `/api/retry` retries every
+  tab that can be; DONE records the tabs it closes (kv `done-tabs:<job
+  id>`) and reactivate reopens them as ⌘⇧T does (`reopen`; the tab closed
+  last when DONE recorded none); a fork copies every open tab — a whole
+  copy of each conversation (`addThread` with `pi.ForkSession`), its pi
+  started, names and order kept — and a done job's fork copies the tabs
+  DONE recorded, as closed tabs recorded for its own reactivate. A tab
+  resumed mid-turn by a retry puts its blocked job back in WORKING at once
+  (`resumed`); the tick retries tabs it brings back at start after its
+  state write, so the two writes do not race. The API keeps "tab 0" (or
+  no tab) for the tab a job shows when none is named: its first open tab,
+  else the first tab DONE recorded, else the tab closed last
+  (`DefaultTab`); a job with no tab at all answers that as a refusal. A
+  tab keeps the tmux session it was started in (`threads.tmux`;
+  `freshThreadSession` names a new one), so v14 (a Go step:
+  `moveFirstPis`) moves each job's first pi into `threads` without
+  touching a live pane: its session, session file and dir as they are,
+  under its tab's name (`thread_name`, else the job's), closed (and
+  recorded for reactivate) on a done job, in its place in the tab order
+  (first when none was saved), with the scanner's offsets and the ring;
+  the job row's pi columns are emptied and no longer read.
 - Tab rings (2026-11-23). The card's ring comes on only when the whole
   card turns blocked, so a thread that stopped while another worked left
   nothing on the board. Each tab now has a ring of its own
-  (`threads.attention_at`, `jobs.own_attention_at` for the first tab, v12),
+  (`threads.attention_at`, v12; the first tab's was `jobs.own_attention_at`
+  until v14),
   set and cleared by the tick the way the card's is: each pi's state goes
   through `holdBlocked` and `classify` on its own (`Daemon.ring`, in
   memory per scan key; nothing rings on the first reading after a start),
@@ -242,8 +245,7 @@ usage, accounts, self-update) is left out on purpose.
   ring while it has its own or any tab does. The overlay acknowledges the
   tab in view (`/api/job/seen` with `thread`), which takes the card's own
   ring too; a tab that is not in view keeps its ring, so the card keeps
-  ringing until every tab that rang has been looked at. A thread taking
-  the first tab's place brings its ring.
+  ringing until every tab that rang has been looked at.
 - Review (2026-11-25). REVIEW, before WATCH in the overlay of a working or
   blocked job, asks the pi of the tab in view for an adversarial review of
   its own work by a second agent: `/api/review` pastes `ReviewPrompt` into
@@ -321,14 +323,12 @@ usage, accounts, self-update) is left out on purpose.
   A tab is moved by dragging it (dnd-kit, its own context: the board's
   does not reach the overlay; mouse and touch only, so Space and Enter on
   a tab stay a click). The order is the daemon's, one list of tab ids per
-  job (kv `tab-order:<job id>`, 0 = the job's own pi), read as the
+  job (kv `tab-order:<job id>`), read as the
   board's column order is: ids that are no tab now are skipped, tabs it
   leaves out follow in the order they were opened. Closed tabs keep
   their place in the list, which is how a restored one finds its slot.
-  The job's own pi is a tab like the rest and sits wherever it is put:
-  which pi the job row carries is the daemon's business, not the row's.
-  When that pi is closed and the oldest thread takes its place, the list
-  swaps the two ids, so nothing moves on screen. Only the tabs follow
+  The first tab is a tab like the rest and sits wherever it is put.
+  Only the tabs follow
   the order (and ⌘⇧] / ⌘⇧[ through them); `driver_threads` and the
   peers' context still read oldest first. Driver.app turns AppKit's
   window tabbing off: with it on, View ▸ Show Tab Bar holds ⇧⌘T and the
@@ -389,10 +389,10 @@ CHANGELOG.md          every change since the fork from kraken, newest first
 | home | `~/.driver` (`DRIVER_HOME`) |
 | database | `~/.driver/driver.db` (`DRIVER_DB_PATH`), WAL |
 | env file | `~/.driver/env` — `KEY=VALUE` lines, `#` comments; loaded by `driver serve` and the Makefile |
-| job dir | `~/.driver/jobs/<slug>-<id>/` with `session.jsonl` (and any session file pi moves to — "State derivation"), `status.json`; a thread's files in `t<thread id>/` beneath |
+| job dir | `~/.driver/jobs/<slug>-<id>/`; each tab's files in `t<thread id>/` beneath: `session.jsonl` (and any session file pi moves to — "State derivation"), `status.json` (a first pi from before v14 keeps the job dir itself) |
 | log | `~/.driver/driver.log` (launchd stdout/stderr) |
 | port | `7781` (`-p`, `DRIVER_PORT`); loopback only |
-| tmux session | `drv-<slug>-<id>`, session option `@driver-job=<slug>`; a thread's `drv-<slug>-<id>-t<thread id>` |
+| tmux session | one per tab: `drv-<slug>-<id>-t<thread id>` (the name it was started under, `threads.tmux`: a first pi from before v14 keeps `drv-<slug>-<id>`), session option `@driver-job=<slug>` |
 | launchd label | `dev.notttired.driver` (`DRIVER_LABEL`) |
 | app bundle id | `dev.notttired.DriverMac`, product `Driver` |
 | operator name | `DRIVER_OPERATOR` else `$USER` |
@@ -411,9 +411,11 @@ the same Mac; nothing here reads or writes its paths.
 
 ## Job model
 
-Columns on `jobs`: `id, slug, name, dir, model, color, spec, notes, state, outcome,
-pi_session, tmux, started_at, finished_at, created_at, updated_at, archived_at,
-archived_name, rev`. `state` ∈ `'' | ready | working | blocked | done` (`''` = not
+Columns on `jobs` the code reads: `id, slug, name, dir, model, color, spec, notes,
+state, outcome, started_at, finished_at, created_at, updated_at, archived_at,
+archived_name, rev, attention_at, lane_id` (`pi_session`, `tmux`, `thread_name`
+and `own_attention_at` stay in the table, emptied by v14: a job's pis are its
+`threads`). `state` ∈ `'' | ready | working | blocked | done` (`''` = not
 started, `ready` = pi open at its prompt with nothing sent yet; both display as
 draft);
 `archived_at` set = archived (slug freed: the unique index on slug is partial,
@@ -441,12 +443,13 @@ position, created_at)` and `jobs.lane_id` (0 = none). v9 added
 it with the WATCHING column). v10 added
 `threads(id, job_id, name, pi_session, tmux, started_at, created_at,
 closed_at)`, cascading with its job: the job's further pis ("Threads"
-above; the job row carries the first). `closed_at` set = its pi was closed;
-the row and its session file stay. v12 added `jobs.own_attention_at` and
-`threads.attention_at`, the tab rings ("Tab rings" above). A thread's files live in
-`<job dir>/t<id>/` (`session.jsonl`, `status.json`), which is the
-`DRIVER_JOB_DIR` its pi runs with; `LookupThreadDir` resolves either kind of
-dir to its job (and thread).
+above). `closed_at` set = its pi was closed; the row and its session file
+stay. v12 added `jobs.own_attention_at` and `threads.attention_at`, the tab
+rings ("Tab rings" above). v14 moved each job's first pi into `threads`
+("Every pi a tab" above): every pi is a row now. A tab's files live in
+`<job dir>/t<id>/` (`session.jsonl`, `status.json`; a first pi from before
+v14 keeps the job dir itself), which is the `DRIVER_JOB_DIR` its pi runs
+with; `LookupThreadDir` resolves it to its job and tab.
 
 `board_order("column", position, job_id)` holds the manual order per column
 exactly as kraken's does; the board emits each column's jobs in that order,
@@ -486,46 +489,53 @@ backfill mark for every job already scanned ("Link detection").
 the job is already open (`ready`), is not a draft, `dir` is not an existing
 directory, or `pi` / `tmux` cannot be resolved. Then:
 
-1. make the job dir; remove any stale `status.json` (and a legacy `prompt.md`);
-   an earlier run's `session.jsonl` is renamed `session-<unix>.jsonl`;
-2. `tmux new-session -d -x 220 -y 50 -s drv-<slug>-<id> -c <dir> -n <slug> <cmd>`
+1. open the job's first tab (`addThread` with no source): a `threads` row
+   named as the job, its dir `<jobdir>/t<id>/`;
+2. `tmux new-session -d -x 220 -y 50 -s drv-<slug>-<id>-t<id> -c <dir> -n <slug>-t<id> <cmd>`
    where `<cmd>` is a `sh` string:
-   `env DRIVER_JOB_DIR='<jobdir>' DRIVER_JOB_SLUG='<slug>' DRIVER_SERVE='http://127.0.0.1:<port>' <pi> --session '<jobdir>/session.jsonl' --name '<name>' [--model '<model>'] -e '<home>/ext/driver.ts' <DRIVER_PI_FLAGS>`
+   `env DRIVER_JOB_DIR='<tabdir>' DRIVER_JOB_SLUG='<slug>' DRIVER_SERVE='http://127.0.0.1:<port>' <pi> --session '<tabdir>/session.jsonl' --name '<name>' [--model '<model>'] -e '<home>/ext/driver.ts' <DRIVER_PI_FLAGS>`
    — no positional prompt: pi opens at its editor, and whatever is typed in the
-   pane first is its first prompt; `<name>` is the job's name, else its slug,
-   so pi's footer reads as the board does;
+   pane first is its first prompt; `<name>` is the job's name, else its slug
+   (`<job> · <tab>` for a tab with a name of its own), so pi's footer reads as
+   the board does;
 3. `tmux set-option -t <sess> @driver-job <slug>`;
    `tmux set-window-option -t <sess> remain-on-exit on` (a finished pi leaves a
    dead pane whose last screen the terminal can still show); `status off`;
-4. store `tmux`, `pi_session`, `started_at`, `state=ready`. The tick moves the
-   job to `working` when the extension reports pi running on that first message.
+4. store the tab's `tmux`, `pi_session`, `started_at`, and the job's
+   `started_at`, `state=ready`. The tick moves the job to `working` when the
+   extension reports pi running on that first message.
 
 **Stop** (working → blocked drag; `POST /api/stop`): `tmux send-keys -t <sess> Escape`
-(pi: interrupt the current task). Writes no state; the next tick reads pi idle.
+into every tab whose pi reads working (pi: interrupt the current task). Writes
+no state; the next tick reads pi idle. STOP in the overlay is the tab's own
+(`/api/job/thread` stop).
 
-**Done** (`POST /api/done`): `tmux kill-session -t <sess>` if it exists; `state=done`,
-`outcome=accepted`, `finished_at`. Reachable by drag from blocked and by the
+**Done** (`POST /api/done`): records the open tabs (kv `done-tabs:<job id>`),
+closes them (`tmux kill-session` each); `state=done`, `outcome=accepted`,
+`finished_at`. Reachable by drag from blocked and by the
 detail view's button from ready, working or blocked (for a job that was never
 briefed it is the only way out: archive and delete need done).
 
-**Kill / cancel** (`POST /api/kill`): kill the tmux session; `state=''` (back to
-not started), clear `tmux`/`started_at`. Works from ready, working and blocked.
-The session file stays on disk; a later start begins a fresh one (session.jsonl
-renamed `session-<unix>.jsonl`).
+**Kill / cancel** (`POST /api/kill`): kill every tab's session and drop the
+tabs; `state=''` (back to not started), clear `started_at`. Works from ready,
+working and blocked. The session files stay on disk; a later start opens a
+fresh first tab.
 
 **Reactivate** (done → working/blocked drags, or button; `POST /api/reactivate`):
-the same launch as start with `--session` naming the job's current `pi_session`
-(the launch's `session.jsonl`, or the file pi moved to — "State derivation"),
-so pi resumes the conversation; `state=working` (the hold below absorbs the
-idle pi reports at `session_start` before it picks the conversation back up).
+every tab DONE recorded (else the tab closed last) comes back as ⌘⇧T brings a
+tab back: the same launch with `--session` naming the tab's current
+`pi_session` (or the file pi moved to — "State derivation"), so pi resumes the
+conversation; `state=working` (the hold below absorbs the idle pi reports at
+`session_start` before it picks the conversation back up).
 
-**Retry** (`POST /api/retry`, blocked jobs only): the plan comes from tmux
-liveness, status.json and the conversation record (`PlanRetry`, shared with
-the board's `retryable`). pi up, at its prompt (`idle`) and its last turn
+**Retry** (a tab's: `/api/job/thread` retry, RETRY in the overlay; `POST
+/api/retry` retries every tab of a blocked job that can be): the plan comes
+from the tab's tmux liveness, status.json and conversation record
+(`planRetry`, shared with the board's `retryable`). pi up, at its prompt (`idle`) and its last turn
 ended in an error → `tmux send-keys -l continue` + Enter, what the operator
 typed by hand after most failures; no state write, the tick moves the card
 when pi starts on it. pi exited — a dead pane, or no session at all — → the
-dead session is killed and the reactivate launch runs on the job's current
+dead session is killed and the reactivate launch runs on the tab's current
 `pi_session` in a fresh session (`new-session` takes the daemon's
 environment, so a re-login's `SSH_AUTH_SOCK` is current, which
 `respawn-pane` would not give). When the turn pi died in was unfinished (it
@@ -535,37 +545,37 @@ WORKING); otherwise pi comes back at its prompt and the job stays blocked.
 Anything else — pi answered and waits, a dialog, an interrupt you sent — is
 refused: nothing to retry.
 
-**Retry at start**: the jobs whose pi is not live on the daemon's first tick
-(ready, working or blocked) are retried by the daemon once each, as soon as
-the tick has written them `blocked` (at once for a blocked or ready job, after
-the one-tick hold for a working one); the log reads `<slug>: brought back —
-its pi was gone when driver started`, or `not brought back: <refusal>`. A job
-whose pi comes back first (a RETRY by hand) or that leaves the open states is
-dropped from the set. A pi that exits while the daemon runs is left to you.
+**Retry at start**: the open tabs (of ready, working or blocked jobs) whose pi
+is not live on the daemon's first tick are retried by the daemon once each on
+the next tick, after its state write; the log reads `<slug> · <tab>: brought
+back — its pi was gone when driver started`, or `not brought back:
+<refusal>`. A tab whose pi comes back first (a RETRY by hand) or whose job
+leaves the open states is dropped from the set. A pi that exits while the daemon runs is left to you.
 
 **Fork** (`POST /api/job/fork {slug, to, name}`): a copy of the job under a new
 slug and name — dir, model, colour, spec, notes and links (`CopyLinks`, status
 included) — placed in the original's column right after it (the column's
-shown order is written back with the fork slotted in). When the original has
-a session file it is copied into the fork's job dir by `pi.ForkSession`: the
+shown order is written back with the fork slotted in). Every open tab (a done
+job: every tab DONE recorded) is copied, its name and place kept: its session
+file into the fork's tab dir by `pi.ForkSession`: the
 header line gets a fresh UUID v7 id and timestamp and `parentSession` = the
 original's path; every other line is byte-identical, so the entry tree holds
 and pi resumes the copy where the original stood (pi's own `--fork` writes the
 same shape; its code is not readable from the Nix install, so driver writes
-the header itself). `status.json` is never copied. The fork's link-scanner
+the header itself). `status.json` is never copied. Each copy's link-scanner
 offset starts at the end of the copied file: its links came along from the
 original, removals included. Then by the original's stored state: `''` → a
 draft (nothing launched); `done` → `done` with the outcome and times copied
-(reactivate to carry on); `ready`/`working`/`blocked` → the start launch on
-the copied session (dir must exist, pi and tmux resolvable, else 409 before
-anything is made) with the ORIGINAL's stored state, so the card lands in the
-same column while pi boots — hence the `blocked`-stays-`blocked` branch of
-the starting grace below. A fork that fails halfway is removed again (tmux
-session, job dir, row). Archived originals are refused; the UI hides the
+and the copies closed, recorded for its reactivate; `ready`/`working`/`blocked`
+→ each copy gets the start launch on its session (dir must exist, pi and tmux
+resolvable, else 409 before anything is made) and the fork the ORIGINAL's
+stored state, so the card lands in the same column while its pis boot — hence
+the `blocked`-stays-`blocked` branch of the starting grace below. A fork that
+fails halfway is removed again (tmux sessions, job dir, rows). Archived originals are refused; the UI hides the
 button for them. The overlay re-points itself at the fork when it lands.
 
 **Archive / unarchive / delete**: kraken semantics. Archive only from done;
-delete only when archived; both refuse a live tmux session. Each tick also
+delete only when archived; both refuse while a tab has a live tmux session. Each tick also
 archives every done job untouched for 24 hours (`updated_at` — the done
 write, a fork, an unarchive or an edit restarts the day; a live session is
 left alone) and logs `<slug>: archived — done for a day`.
@@ -625,21 +635,21 @@ without leaving the job: its `/fork` (a new session holding the branch up to
 the chosen message, which the operator then re-sends) and `/new` both create
 `<timestamp>_<id>.jsonl` beside it — `--session` pins only the first file — and
 `/resume` switches to any file. `status.json`'s `session` names the file pi is
-writing. Each tick, when that is another regular file in the job dir, the job
-follows: `pi_session` moves (the record, the link scanner, reactivate and fork
-all read it), the scanner forgets the job's offset and pending PR calls and
-reads the new file from its start (attaching is idempotent, so the branch the
-new file copied costs nothing), and the daemon logs `<slug>: pi moved to
-<file>`. A file outside the job dir is not followed — the job dir is
-`pi_session`'s directory — and is logged once; a file pi has not written yet (a
+writing. Each tick, when that is another regular file in the tab's dir, the
+tab follows: its `pi_session` moves (the record, the link scanner, reactivate
+and fork all read it), the scanner forgets the tab's offset and pending PR
+calls and reads the new file from its start (attaching is idempotent, so the
+branch the new file copied costs nothing), and the daemon logs `<slug> · <tab>:
+pi moved to <file>`. A file outside the tab's dir is not followed — the tab's
+dir is `pi_session`'s directory — and is logged once; a file pi has not written yet (a
 `/new` before its first message) is picked up on a later tick. Until 2026-10-29
 a `/fork` inside pi froze the record, the scanner and reactivate on the
 abandoned `session.jsonl`.
 
 ## Link detection and PR status
 
-Each tick, for every job with a `pi_session` file, the daemon reads the bytes
-appended since the offset saved in `kv` (`scan:<job id>`) — from the start again
+Each tick, for every tab with a `pi_session` file, the daemon reads the bytes
+appended since the offset saved in `kv` (`scan:<job id>/t<thread id>`) — from the start again
 once pi moved to another file ("State derivation") — and parses complete JSONL
 lines. Two kinds of `message` entry yield links, both attached idempotently
 on `(job_id, url)`, the URL in its page's form and the kind derived from it:
@@ -683,7 +693,7 @@ Links of kind github_pr whose
 
 ## Conversation record
 
-`GET /api/job/conversation` derives the overlay's record from the job's
+`GET /api/job/conversation` derives the overlay's record from the tab's
 current session file (`pi_session`, which the tick keeps on the file pi is
 writing — "State derivation") on request, cached on the file's path, size and
 mtime, so the overlay's 3-second poll re-reads a session only when pi appended

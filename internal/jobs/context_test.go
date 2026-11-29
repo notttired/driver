@@ -50,19 +50,17 @@ func TestPaste(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Paste(j, nil, "hello"); !IsRefusal(err) {
-		t.Fatalf("no pane yet: %v", err)
-	}
 	if err := svc.Submit(j); err != nil {
 		t.Fatal(err)
 	}
 	j, _ = st.GetJobBySlug("p")
-	jobDir := filepath.Dir(j.PiSession)
+	first := firstTab(t, svc, j)
+	jobDir := filepath.Dir(first.PiSession)
 	waitFor(t, "pi to start", func() bool { return readFile(filepath.Join(jobDir, "argv")) != "" })
-	if err := svc.Paste(j, nil, "  "); !IsRefusal(err) {
+	if err := svc.Paste(j, first, "  "); !IsRefusal(err) {
 		t.Fatalf("nothing to paste: %v", err)
 	}
-	if err := svc.Paste(j, nil, "two\nlines"); err != nil {
+	if err := svc.Paste(j, first, "two\nlines"); err != nil {
 		t.Fatal(err)
 	}
 	// the fake pi reads its tty line by line: a paste with no Enter leaves

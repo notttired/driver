@@ -86,8 +86,12 @@ func TestThreads(t *testing.T) {
 		t.Fatal(err)
 	}
 	j, _ = st.GetJobBySlug("multi")
-	jobDir := filepath.Dir(j.PiSession)
-	os.WriteFile(j.PiSession, []byte(`{"type":"session","version":3,"id":"h"}`+"\n"+
+	first, err := svc.FirstTab(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobDir := filepath.Dir(first.PiSession)
+	os.WriteFile(first.PiSession, []byte(`{"type":"session","version":3,"id":"h"}`+"\n"+
 		`{"type":"message","id":"u1","parentId":"h","message":{"role":"user","content":"Go."}}`+"\n"+
 		`{"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant","content":[{"type":"text","text":"Done."}],"stopReason":"stop"}}`+"\n"), 0o644)
 	os.WriteFile(filepath.Join(jobDir, "status.json"), []byte(`{"state":"idle"}`), 0o644)
@@ -95,8 +99,8 @@ func TestThreads(t *testing.T) {
 
 	var b webBoard
 	get("/api/board", &b)
-	if len(b.Jobs) != 1 || len(b.Jobs[0].Threads) != 1 || b.Jobs[0].Threads[0].ID != 0 || b.Jobs[0].Threads[0].Name != "Multi" || !b.Jobs[0].Threads[0].Live {
-		t.Fatalf("a job's own pi is its first thread: %+v", b.Jobs[0].Threads)
+	if len(b.Jobs) != 1 || len(b.Jobs[0].Threads) != 1 || b.Jobs[0].Threads[0].ID != first.ID || b.Jobs[0].Threads[0].Name != "Multi" || !b.Jobs[0].Threads[0].Live {
+		t.Fatalf("START opens the job's first tab: %+v", b.Jobs[0].Threads)
 	}
 
 	code, out := post("/api/job/thread", `{"slug":"multi","op":"open","name":"  CI "}`)
@@ -130,7 +134,7 @@ func TestThreads(t *testing.T) {
 		t.Fatalf("threads on the board: %+v", threads)
 	}
 
-	tdir := filepath.Join(jobDir, "t"+jsonInt(id))
+	tdir := filepath.Join(filepath.Dir(jobDir), "t"+jsonInt(id))
 	waitFor("the thread's pi to start", func() bool { _, err := os.Stat(filepath.Join(tdir, "argv")); return err == nil })
 
 	// the thread's record and pane
@@ -182,9 +186,8 @@ func TestThreads(t *testing.T) {
 		t.Fatalf("a closed thread leaves the tabs: %+v", b.Jobs[0].Threads)
 	}
 
-	// the first tab closes too, when another is open: the next one takes
-	// its place and its name comes with it
-	if code, out := post("/api/job/thread", `{"slug":"multi","op":"close","id":0}`); code != http.StatusConflict {
+	// the first tab closes like any other, while another is open
+	if code, out := post("/api/job/thread", `{"slug":"multi","op":"close","id":`+jsonInt(first.ID)+`}`); code != http.StatusConflict {
 		t.Fatalf("the last tab stays: %d %v", code, out)
 	}
 	code, out = post("/api/job/thread", `{"slug":"multi","op":"open","name":"Second"}`)
@@ -192,15 +195,15 @@ func TestThreads(t *testing.T) {
 		t.Fatalf("open: %d %v", code, out)
 	}
 	second := int64(out["thread"].(map[string]any)["id"].(float64))
-	if code, out := post("/api/job/thread", `{"slug":"multi","op":"close","id":0}`); code != http.StatusOK {
+	if code, out := post("/api/job/thread", `{"slug":"multi","op":"close","id":`+jsonInt(first.ID)+`}`); code != http.StatusOK {
 		t.Fatalf("close the first tab: %d %v", code, out)
 	}
 	get("/api/board", &b)
-	if len(b.Jobs[0].Threads) != 1 || b.Jobs[0].Threads[0].ID != 0 || b.Jobs[0].Threads[0].Name != "Second" {
-		t.Fatalf("the next tab is the job's own now, under its name: %+v", b.Jobs[0].Threads)
+	if len(b.Jobs[0].Threads) != 1 || b.Jobs[0].Threads[0].ID != second || b.Jobs[0].Threads[0].Name != "Second" {
+		t.Fatalf("the other tab stays as it was: %+v", b.Jobs[0].Threads)
 	}
-	if code := get("/api/job/conversation?slug=multi&thread="+jsonInt(second), nil); code != http.StatusNotFound {
-		t.Fatalf("the promoted thread's old id is gone: %d", code)
+	if code := get("/api/job/conversation?slug=multi&thread="+jsonInt(first.ID), &conv); code != http.StatusOK || len(conv.Messages) != 2 {
+		t.Fatalf("the closed first tab's record is still readable: %d %+v", code, conv)
 	}
 	if code := get("/api/job/conversation?slug=multi&thread="+jsonInt(id), &conv); code != http.StatusOK || len(conv.Messages) != 1 {
 		t.Fatalf("a closed thread's record is still readable: %d %+v", code, conv)
@@ -283,8 +286,12 @@ func TestReviewAndWatch(t *testing.T) {
 				t.Fatal(err)
 			}
 			j, _ = st.GetJobBySlug(verb.slug)
-			t.Cleanup(func() { tmux.KillSession(jobs.SessionName(j)) })
-			jobDir := filepath.Dir(j.PiSession)
+			first, err := svc.FirstTab(j)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { tmux.KillSession(jobs.ThreadSessionName(j, first)) })
+			jobDir := filepath.Dir(first.PiSession)
 			waitFor("pi to start", func() bool { return read(jobDir, "argv") != "" })
 
 			if code := call("POST", verb.path, `{"slug":"`+verb.slug+`"}`); code != http.StatusOK {
@@ -436,12 +443,18 @@ func TestThreadRestoreAndOrder(t *testing.T) {
 	if err := svc.Submit(j); err != nil {
 		t.Fatal(err)
 	}
+	j, _ = st.GetJobBySlug("multi")
+	firstTab, err := svc.FirstTab(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := jsonInt(firstTab.ID)
 	ci, docs := opened("CI"), opened("Docs")
 	if got := tabs(); got != "Multi CI Docs" {
 		t.Fatalf("as opened: %q", got)
 	}
 
-	if code, out := post(`{"slug":"multi","op":"order","order":[` + docs + `,0,` + ci + `]}`); code != http.StatusOK {
+	if code, out := post(`{"slug":"multi","op":"order","order":[` + docs + `,` + first + `,` + ci + `]}`); code != http.StatusOK {
 		t.Fatalf("order: %d %v", code, out)
 	}
 	if got := tabs(); got != "Docs Multi CI" {

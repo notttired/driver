@@ -20,7 +20,7 @@ const NO_JOBS: never[] = [];
 export function App() {
   const board = useBoard();
   const [openKey, setOpenKeyRaw] = useState<string | null>(null);
-  // the tab the open job shows (a thread id; 0 = its own pi): each job
+  // the tab the open job shows (a thread id; 0 = its first): each job
   // remembers the tab it was left on (this browser's memory, like the
   // folded columns); the palette can ask for a thread
   const [openThread, setOpenThreadRaw] = useState(0);
@@ -123,7 +123,7 @@ export function App() {
   }, [onPick, boardLoaded]);
 
   // ⌘⇧V: the browser's front tab, pasted into the tab in view (the job's
-  // own pi or the thread), nothing sent — the question is yours to add
+  // tab), nothing sent — the question is yours to add
   const pasteContext = useCallback(() => {
     if (openKey === null) return;
     const key = openKey;

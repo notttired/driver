@@ -27,10 +27,7 @@ func (a *API) term(w http.ResponseWriter, r *http.Request) {
 		writeThreadFailure(w, err)
 		return
 	}
-	sess := jobs.SessionName(j)
-	if t != nil {
-		sess = jobs.ThreadSessionName(j, t)
-	}
+	sess := jobs.ThreadSessionName(j, t)
 	if !a.Svc.Tmux.Available() || !a.Svc.Tmux.HasSession(sess) {
 		writeError(w, http.StatusConflict, "no live session")
 		return

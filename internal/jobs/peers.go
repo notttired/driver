@@ -19,8 +19,7 @@ type PeerUpdate struct {
 	Peers   int          // the job's other threads, open and closed
 }
 
-// ThreadInfo is one pi of the job as the threads read each other: the
-// job's own (ID 0) or a thread's.
+// ThreadInfo is one tab of the job as the threads read each other.
 type ThreadInfo struct {
 	ID    int64  `json:"id"`
 	Name  string `json:"name"`
@@ -34,11 +33,10 @@ const peersPreamble = `Context from the other threads of this job, added by Driv
 // historyResultChars is how much of one tool result a history keeps.
 const historyResultChars = 2000
 
-// ThreadList is the job's pis in tab order: its own first, then every
-// thread, closed ones included (what they said is still part of the job).
+// ThreadList is the job's tabs, closed ones included (what they said is
+// still part of the job), oldest first.
 func (s *Service) ThreadList(j *store.Job) ([]ThreadInfo, error) {
-	own := ThreadInfo{ID: 0, Name: OwnName(j), State: piState(s.Cfg.ReadStatus(j), false), path: j.PiSession}
-	out := []ThreadInfo{own}
+	out := []ThreadInfo{}
 	threads, err := s.Store.ListThreads(j.ID)
 	if err != nil {
 		return nil, err
@@ -63,7 +61,7 @@ func piState(st *pi.Status, closed bool) string {
 	return "waiting"
 }
 
-// PeerUpdate builds the update for thread self (0 = the job's own pi) given
+// PeerUpdate builds the update for thread self given
 // the entry ids it already holds: those on its own branch (a thread opened
 // from another shares that conversation up to the fork) and those earlier
 // updates carried.
@@ -142,7 +140,7 @@ func peerRow(name string, m pi.Message, inProgress bool) string {
 	return b.String()
 }
 
-// ThreadHistory is a thread's whole conversation (0 = the job's own pi) as
+// ThreadHistory is a thread's whole conversation as
 // pi.Transcript renders it, for another thread that needs more than the
 // final answers.
 func (s *Service) ThreadHistory(j *store.Job, id int64) (string, error) {

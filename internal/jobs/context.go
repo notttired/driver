@@ -129,9 +129,8 @@ func parseBrowserContext(out string) (BrowserContext, bool) {
 	return BrowserContext{URL: url, Title: strings.TrimSpace(f[1]), Selected: strings.TrimSpace(f[2]) == "true", Text: f[3]}, true
 }
 
-// Paste puts text into a pane's pi editor — the job's own (t nil) or a
-// thread's — as one bracketed paste, nothing sent: the operator adds their
-// question and presses Enter.
+// Paste puts text into a tab's pi editor as one bracketed paste, nothing
+// sent: the operator adds their question and presses Enter.
 func (s *Service) Paste(j *store.Job, t *store.Thread, text string) error {
 	if strings.TrimSpace(text) == "" {
 		return Refuse("nothing to paste")
@@ -139,12 +138,7 @@ func (s *Service) Paste(j *store.Job, t *store.Thread, text string) error {
 	if len(text) > MaxPasteChars {
 		return fmt.Errorf("paste is too long (max %d characters): %w", MaxPasteChars, ErrBadInput)
 	}
-	sess := SessionName(j)
-	who := "job " + j.Slug
-	if t != nil {
-		sess = ThreadSessionName(j, t)
-		who = "thread " + strconv.Quote(t.Name)
-	}
+	sess, who := ThreadSessionName(j, t), "thread "+strconv.Quote(t.Name)
 	if !s.Tmux.Available() || !s.Tmux.HasSession(sess) || s.Tmux.PaneDead(sess) {
 		return Refuse("%s has no live pane", who)
 	}

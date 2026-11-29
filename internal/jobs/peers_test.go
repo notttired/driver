@@ -36,14 +36,16 @@ func TestPeerUpdate(t *testing.T) {
 	}
 	header := `{"type":"session","version":3,"id":"h"}` + "\n"
 	os.WriteFile(own, []byte(header+line("u1", "h", "user", "Fix the build.", "")+line("a1", "u1", "assistant", "Fixed in worktree ../wt-main on branch fix-build.", "stop")), 0o644)
-	if _, err := st.UpdateJobFields(j.ID, j.Rev, map[string]any{"state": "blocked", "pi_session": own, "started_at": int64(1)}); err != nil {
+	if _, err := st.UpdateJobFields(j.ID, j.Rev, map[string]any{"state": "blocked", "started_at": int64(1)}); err != nil {
 		t.Fatal(err)
 	}
 	j, _ = st.GetJobBySlug("multi")
+	first := &store.Thread{JobID: j.ID, Name: "Multi", PiSession: own, StartedAt: 1}
+	st.CreateThread(first)
 	os.WriteFile(filepath.Join(jobDir, "status.json"), []byte(`{"state":"idle"}`), 0o644)
 
 	// one thread alone: nothing to hear
-	up, err := svc.PeerUpdate(j, 0, nil)
+	up, err := svc.PeerUpdate(j, first.ID, nil)
 	if err != nil || up.Text != "" || up.Peers != 0 || len(up.Carried) != 0 {
 		t.Fatalf("alone: %+v %v", up, err)
 	}
@@ -62,7 +64,7 @@ func TestPeerUpdate(t *testing.T) {
 
 	// the job's own pi hears the thread's new turns, not the prefix it shares
 	seen := map[string]bool{"h": true, "u1": true, "a1": true}
-	up, err = svc.PeerUpdate(j, 0, seen)
+	up, err = svc.PeerUpdate(j, first.ID, seen)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +104,7 @@ func TestPeerUpdate(t *testing.T) {
 		line("u2", "a1", "user", "Why does CI fail?", "")+line("a2", "u2", "assistant", "A flaky spec; retried it in ../wt-ci on branch ci-flake.", "stop")+
 		line("u3", "a2", "user", "Quiet it for good.", "")+line("a3", "u3", "assistant", "Skipped it with a note; PR #12.", "stop")), 0o644)
 	heard := map[string]bool{"h": true, "u1": true, "a1": true, "u2": true, "a2": true, "u3": true}
-	up, err = svc.PeerUpdate(j, 0, heard)
+	up, err = svc.PeerUpdate(j, first.ID, heard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +118,7 @@ func TestPeerUpdate(t *testing.T) {
 		t.Fatalf("the repeated question is not carried again: %+v", up.Carried)
 	}
 	// a question and its answer both new come once, in order, unmarked
-	up, _ = svc.PeerUpdate(j, 0, map[string]bool{"h": true, "u1": true, "a1": true, "u2": true, "a2": true})
+	up, _ = svc.PeerUpdate(j, first.ID, map[string]bool{"h": true, "u1": true, "a1": true, "u2": true, "a2": true})
 	if strings.Count(up.Text, "Quiet it for good.") != 1 || strings.Contains(up.Text, "asked earlier") {
 		t.Fatalf("a new pair reads once:\n%s", up.Text)
 	}
@@ -139,7 +141,7 @@ func TestPeerUpdate(t *testing.T) {
 	if !strings.Contains(up.Text, `## Thread "Multi" (waiting)`) || !strings.Contains(up.Text, "user: Open the PR.") || !strings.Contains(up.Text, "Multi: (turn failed") {
 		t.Fatalf("the job's pi's news:\n%s", up.Text)
 	}
-	if len(up.Carried) != 2 || up.Carried[0] != (pi.Carried{Thread: 0, Entry: "u4"}) || up.Carried[1] != (pi.Carried{Thread: 0, Entry: "a4"}) {
+	if len(up.Carried) != 2 || up.Carried[0] != (pi.Carried{Thread: first.ID, Entry: "u4"}) || up.Carried[1] != (pi.Carried{Thread: first.ID, Entry: "a4"}) {
 		t.Fatalf("carried: %+v", up.Carried)
 	}
 	// seen (what earlier updates carried) keeps them out next time
@@ -150,7 +152,7 @@ func TestPeerUpdate(t *testing.T) {
 
 	// a closed thread still speaks
 	st.UpdateThreadFields(ci.ID, map[string]any{"closed_at": time.Now().Unix()})
-	up, _ = svc.PeerUpdate(j, 0, seen)
+	up, _ = svc.PeerUpdate(j, first.ID, seen)
 	if !strings.Contains(up.Text, `## Thread "CI" (closed)`) {
 		t.Fatalf("closed thread:\n%s", up.Text)
 	}
@@ -162,7 +164,7 @@ func TestPeerUpdate(t *testing.T) {
 
 	// the thread list and a history
 	list, err := svc.ThreadList(j)
-	if err != nil || len(list) != 2 || list[0].ID != 0 || list[0].Name != "Multi" || list[0].State != "waiting" || list[1].ID != ci.ID || list[1].State != "closed" {
+	if err != nil || len(list) != 2 || list[0].ID != first.ID || list[0].Name != "Multi" || list[0].State != "waiting" || list[1].ID != ci.ID || list[1].State != "closed" {
 		t.Fatalf("list: %+v %v", list, err)
 	}
 	hist, err := svc.ThreadHistory(j, ci.ID)

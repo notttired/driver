@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -91,6 +92,15 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 	}
 }
 
+func firstTab(t *testing.T, svc *Service, j *store.Job) *store.Thread {
+	t.Helper()
+	tab, err := svc.FirstTab(j)
+	if err != nil {
+		t.Fatalf("%s's first tab: %v", j.Slug, err)
+	}
+	return tab
+}
+
 func readFile(path string) string {
 	b, _ := os.ReadFile(path)
 	return string(b)
@@ -129,9 +139,13 @@ func TestThreads(t *testing.T) {
 		t.Fatal(err)
 	}
 	j, _ = st.GetJobBySlug("multi")
-	jobDir := filepath.Dir(j.PiSession)
+	first := firstTab(t, svc, j)
+	if first.Name != "Multi" || filepath.Dir(filepath.Dir(first.PiSession)) != svc.Cfg.FreshJobDir(j) {
+		t.Fatalf("START opens the first tab, named as the job, in a dir of its own: %+v", first)
+	}
+	jobDir := filepath.Dir(first.PiSession)
 	waitFor(t, "pi to start", func() bool { return readFile(filepath.Join(jobDir, "argv")) != "" })
-	os.WriteFile(j.PiSession, []byte(threadHeader+threadUser+threadAnswer), 0o644)
+	os.WriteFile(first.PiSession, []byte(threadHeader+threadUser+threadAnswer), 0o644)
 	os.WriteFile(filepath.Join(jobDir, "status.json"), []byte(`{"state":"idle"}`), 0o644)
 	if _, err := st.UpdateJobFields(j.ID, j.Rev, map[string]any{"state": "blocked"}); err != nil {
 		t.Fatal(err)
@@ -148,7 +162,7 @@ func TestThreads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if th.Name != "CI fixes" || th.JobID != j.ID || th.Tmux != ThreadSessionName(j, th) || th.PiSession != filepath.Join(jobDir, "t1", "session.jsonl") {
+	if th.Name != "CI fixes" || th.JobID != j.ID || th.Tmux != ThreadSessionName(j, th) || th.PiSession != filepath.Join(svc.Cfg.FreshJobDir(j), "t"+strconv.FormatInt(th.ID, 10), "session.jsonl") {
 		t.Fatalf("thread: %+v", th)
 	}
 	tdir := filepath.Dir(th.PiSession)
@@ -157,10 +171,10 @@ func TestThreads(t *testing.T) {
 		t.Fatalf("the thread's pi resumes the copied conversation under the job's and its own name:\n%s", args)
 	}
 	copied := readFile(th.PiSession)
-	if !strings.Contains(copied, `"parentSession":"`+j.PiSession+`"`) || !strings.Contains(copied, threadUser) || !strings.Contains(copied, threadAnswer) {
+	if !strings.Contains(copied, `"parentSession":"`+first.PiSession+`"`) || !strings.Contains(copied, threadUser) || !strings.Contains(copied, threadAnswer) {
 		t.Fatalf("the thread starts from a copy of the conversation:\n%s", copied)
 	}
-	if got, _ := svc.OpenThreads(j); len(got) != 1 || got[0].ID != th.ID {
+	if got, _ := svc.OpenThreads(j); len(got) != 2 || got[0].ID != first.ID || got[1].ID != th.ID {
 		t.Fatalf("open threads: %+v", got)
 	}
 
@@ -247,7 +261,7 @@ func TestThreads(t *testing.T) {
 	if err := svc.CloseThread(got, th2); !IsRefusal(err) {
 		t.Fatalf("closing twice: %v", err)
 	}
-	if got, _ := svc.OpenThreads(got); len(got) != 1 || got[0].ID != th.ID {
+	if got, _ := svc.OpenThreads(got); len(got) != 2 || got[1].ID != th.ID {
 		t.Fatalf("open threads after close: %+v", got)
 	}
 
@@ -255,8 +269,8 @@ func TestThreads(t *testing.T) {
 	if lj, lt, err := svc.LookupThreadDir(tdir); err != nil || lj.ID != j.ID || lt == nil || lt.ID != th.ID {
 		t.Fatalf("lookup thread dir: %v %+v %+v", err, lj, lt)
 	}
-	if lj, lt, err := svc.LookupThreadDir(jobDir); err != nil || lj.ID != j.ID || lt != nil {
-		t.Fatalf("lookup job dir: %v %+v %+v", err, lj, lt)
+	if lj, lt, err := svc.LookupThreadDir(jobDir); err != nil || lj.ID != j.ID || lt == nil || lt.ID != first.ID {
+		t.Fatalf("lookup the first tab's dir: %v %+v %+v", err, lj, lt)
 	}
 	if nj, err := svc.LookupJobDir(tdir); err != nil || nj.ID != j.ID {
 		t.Fatalf("notes from a thread reach the job: %v", err)
@@ -269,7 +283,7 @@ func TestThreads(t *testing.T) {
 	}
 	renamed, _ := st.GetJobBySlug("many")
 	one, _ := st.GetThread(th.ID)
-	if one.Tmux != ThreadSessionName(renamed, one) || !svc.Tmux.HasSession(one.Tmux) {
+	if one.Tmux != freshThreadSession(renamed, one) || !svc.Tmux.HasSession(one.Tmux) {
 		t.Fatalf("thread session after rename: %+v", one)
 	}
 
@@ -282,7 +296,7 @@ func TestThreads(t *testing.T) {
 		t.Fatalf("done closes the threads: %+v", one)
 	}
 	all, _ := st.ListThreads(j.ID)
-	if len(all) != 2 {
+	if len(all) != 3 {
 		t.Fatalf("done keeps the rows: %+v", all)
 	}
 }
@@ -305,9 +319,10 @@ func TestTabRings(t *testing.T) {
 		t.Fatal(err)
 	}
 	j, _ = st.GetJobBySlug("multi")
-	jobDir := filepath.Dir(j.PiSession)
+	first := firstTab(t, svc, j)
+	jobDir := filepath.Dir(first.PiSession)
 	waitFor(t, "pi to start", func() bool { return readFile(filepath.Join(jobDir, "argv")) != "" })
-	os.WriteFile(j.PiSession, []byte(threadHeader+threadUser+threadAnswer), 0o644)
+	os.WriteFile(first.PiSession, []byte(threadHeader+threadUser+threadAnswer), 0o644)
 	ownStatus := func(state string) {
 		os.WriteFile(filepath.Join(jobDir, "status.json"), []byte(`{"state":"`+state+`"}`), 0o644)
 	}
@@ -326,7 +341,8 @@ func TestTabRings(t *testing.T) {
 		t.Helper()
 		card, _ = st.GetJobBySlug("multi")
 		one, _ := st.GetThread(th.ID)
-		return card.OwnAttentionAt, one.AttentionAt, card
+		mine, _ := st.GetThread(first.ID)
+		return mine.AttentionAt, one.AttentionAt, card
 	}
 	tick()
 	tick()
@@ -380,7 +396,8 @@ func TestTabRings(t *testing.T) {
 		t.Fatalf("seen on the thread's tab: only its ring and the card's go: own %d thread %d %+v", own, thread, card)
 	}
 	_, _, card = rings()
-	if err := svc.MarkSeen(card, nil); err != nil {
+	mine, _ := st.GetThread(first.ID)
+	if err := svc.MarkSeen(card, mine); err != nil {
 		t.Fatal(err)
 	}
 	if own, _, _ := rings(); own != 0 {
@@ -396,11 +413,12 @@ func TestTabRings(t *testing.T) {
 	if ringed == 0 {
 		t.Fatal("the thread rings again")
 	}
-	if err := svc.CloseOwnThread(card); err != nil {
+	mine, _ = st.GetThread(first.ID)
+	if err := svc.CloseThread(card, mine); err != nil {
 		t.Fatal(err)
 	}
-	if card, _ := st.GetJobBySlug("multi"); card.OwnAttentionAt != ringed || OwnName(card) != "CI" {
-		t.Fatalf("the thread taking the first tab's place brings its ring: %+v, want %d", card, ringed)
+	if one, _ := st.GetThread(th.ID); one.AttentionAt != ringed {
+		t.Fatalf("closing the first tab leaves the others' rings as they are: %+v, want %d", one, ringed)
 	}
 }
 
@@ -425,9 +443,10 @@ func TestNoticesPerTab(t *testing.T) {
 		t.Fatal(err)
 	}
 	j, _ = st.GetJobBySlug("multi")
-	jobDir := filepath.Dir(j.PiSession)
+	first := firstTab(t, svc, j)
+	jobDir := filepath.Dir(first.PiSession)
 	waitFor(t, "pi to start", func() bool { return readFile(filepath.Join(jobDir, "argv")) != "" })
-	os.WriteFile(j.PiSession, []byte(threadHeader+threadUser+threadAnswer), 0o644)
+	os.WriteFile(first.PiSession, []byte(threadHeader+threadUser+threadAnswer), 0o644)
 	ownStatus := func(state string) {
 		os.WriteFile(filepath.Join(jobDir, "status.json"), []byte(`{"state":"`+state+`"}`), 0o644)
 	}
@@ -451,7 +470,7 @@ func TestNoticesPerTab(t *testing.T) {
 	ownStatus("idle")
 	tick()
 	tick()
-	if len(banners) != 1 || banners[0] != (Notice{Slug: "multi", Thread: 0, Title: "Multi", Body: "idle"}) {
+	if len(banners) != 1 || banners[0] != (Notice{Slug: "multi", Thread: first.ID, Title: "Multi", Body: "idle"}) {
 		t.Fatalf("the first tab stopping while a thread works is told once, as its tab: %+v", banners)
 	}
 
@@ -558,10 +577,10 @@ func TestRestoreThreadAndTabOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	j, _ = st.GetJobBySlug("multi")
-	first := j.PiSession
-	jobDir := filepath.Dir(first)
+	f := firstTab(t, svc, j)
+	jobDir := filepath.Dir(f.PiSession)
 	waitFor(t, "pi to start", func() bool { return readFile(filepath.Join(jobDir, "argv")) != "" })
-	os.WriteFile(first, []byte(threadHeader+threadUser+threadAnswer), 0o644)
+	os.WriteFile(f.PiSession, []byte(threadHeader+threadUser+threadAnswer), 0o644)
 	if _, err := svc.RestoreThread(j); !IsRefusal(err) {
 		t.Fatalf("nothing closed yet: %v", err)
 	}
@@ -582,7 +601,7 @@ func TestRestoreThreadAndTabOrder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ids := []int64{0}
+		var ids []int64
 		for _, th := range threads {
 			ids = append(ids, th.ID)
 		}
@@ -594,21 +613,21 @@ func TestRestoreThreadAndTabOrder(t *testing.T) {
 			t.Fatalf("%s: tabs %v, want %v", what, got, want)
 		}
 	}
-	is("as opened", tabs(), 0, a.ID, b.ID, c.ID)
+	is("as opened", tabs(), f.ID, a.ID, b.ID, c.ID)
 
-	if err := svc.SetTabOrder(j, []int64{c.ID, 0, 99, a.ID, c.ID}); err != nil {
+	if err := svc.SetTabOrder(j, []int64{c.ID, f.ID, 99, 0, a.ID, c.ID}); err != nil {
 		t.Fatal(err)
 	}
-	is("rearranged: unknown and repeated ids dropped, a tab left out goes last", tabs(), c.ID, 0, a.ID, b.ID)
+	is("rearranged: unknown and repeated ids dropped, a tab left out goes last", tabs(), c.ID, f.ID, a.ID, b.ID)
 	d := open("D")
-	is("a new tab goes last", tabs(), c.ID, 0, a.ID, b.ID, d.ID)
+	is("a new tab goes last", tabs(), c.ID, f.ID, a.ID, b.ID, d.ID)
 
 	for _, th := range []*store.Thread{b, d, a} {
 		if err := svc.CloseThread(j, th); err != nil {
 			t.Fatal(err)
 		}
 	}
-	is("closed tabs leave the row", tabs(), c.ID, 0)
+	is("closed tabs leave the row", tabs(), c.ID, f.ID)
 
 	adir := filepath.Dir(a.PiSession)
 	os.Remove(filepath.Join(adir, "argv"))
@@ -623,35 +642,31 @@ func TestRestoreThreadAndTabOrder(t *testing.T) {
 	if args := readFile(filepath.Join(adir, "argv")); !strings.Contains(args, "--session\n"+a.PiSession+"\n") || !strings.Contains(args, "--name\nMulti · A\n") || strings.Contains(args, "continue") || svc.Tmux.PaneDead(back.Tmux) {
 		t.Fatalf("its pi is back on its conversation, at its prompt:\n%s", args)
 	}
-	is("in the slot it had", tabs(), c.ID, 0, a.ID)
+	is("in the slot it had", tabs(), c.ID, f.ID, a.ID)
 	if back, err := svc.RestoreThread(j); err != nil || back.ID != d.ID {
 		t.Fatalf("then the one closed before it: %+v %v", back, err)
 	}
 	if back, err := svc.RestoreThread(j); err != nil || back.ID != b.ID {
 		t.Fatalf("and the one before that: %+v %v", back, err)
 	}
-	is("all back", tabs(), c.ID, 0, a.ID, b.ID, d.ID)
+	is("all back", tabs(), c.ID, f.ID, a.ID, b.ID, d.ID)
 	if _, err := svc.RestoreThread(j); !IsRefusal(err) {
 		t.Fatalf("nothing left to bring back: %v", err)
 	}
 
 	j, _ = st.GetJobBySlug("multi")
-	if err := svc.CloseOwnThread(j); err != nil {
+	if err := svc.CloseThread(j, f); err != nil {
 		t.Fatal(err)
 	}
-	j, _ = st.GetJobBySlug("multi")
-	if OwnName(j) != "A" {
-		t.Fatalf("the oldest thread takes the first tab's place: %+v", j)
-	}
-	is("the row keeps its order when the job's own pi is closed", tabs(), c.ID, 0, b.ID, d.ID)
+	is("the first tab closes like any other", tabs(), c.ID, a.ID, b.ID, d.ID)
 	old, err := svc.RestoreThread(j)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if old.PiSession != first || old.Name != "Multi" || old.Closed() {
-		t.Fatalf("the job's first pi comes back as a tab like any other: %+v", old)
+	if old.ID != f.ID || old.PiSession != f.PiSession || old.Name != "Multi" || old.Closed() {
+		t.Fatalf("and comes back like any other: %+v", old)
 	}
-	is("in the slot it had", tabs(), c.ID, old.ID, 0, b.ID, d.ID)
+	is("in the slot it had", tabs(), c.ID, f.ID, a.ID, b.ID, d.ID)
 
 	j, _ = st.GetJobBySlug("multi")
 	if err := svc.Done(j); err != nil {
@@ -673,9 +688,10 @@ func TestThreadKillAndRetryAtStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	j, _ = st.GetJobBySlug("k")
-	jobDir := filepath.Dir(j.PiSession)
+	first := firstTab(t, svc, j)
+	jobDir := filepath.Dir(first.PiSession)
 	waitFor(t, "pi to start", func() bool { return readFile(filepath.Join(jobDir, "argv")) != "" })
-	os.WriteFile(j.PiSession, []byte(threadHeader+threadUser+threadAnswer), 0o644)
+	os.WriteFile(first.PiSession, []byte(threadHeader+threadUser+threadAnswer), 0o644)
 	th, err := svc.OpenThread(j, 0, "side")
 	if err != nil {
 		t.Fatal(err)
@@ -695,7 +711,7 @@ func TestThreadKillAndRetryAtStart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	waitFor(t, "the job's pi to come back", func() bool { return readFile(filepath.Join(jobDir, "argv")) != "" })
+	waitFor(t, "the first tab's pi to come back", func() bool { return readFile(filepath.Join(jobDir, "argv")) != "" })
 	waitFor(t, "the thread's pi to come back", func() bool { return readFile(filepath.Join(tdir, "argv")) != "" })
 	if args := readFile(filepath.Join(tdir, "argv")); !strings.HasSuffix(args, "--\ncontinue\n") {
 		t.Fatalf("a thread cut off mid-turn resumes with continue:\n%s", args)
@@ -716,7 +732,7 @@ func TestThreadKillAndRetryAtStart(t *testing.T) {
 	}
 }
 
-func TestCloseOwnThread(t *testing.T) {
+func TestCloseFirstTab(t *testing.T) {
 	svc, st, work := threadsFixture(t)
 	j, err := svc.Create("multi", "Multi", work, "")
 	if err != nil {
@@ -726,18 +742,16 @@ func TestCloseOwnThread(t *testing.T) {
 		t.Fatal(err)
 	}
 	j, _ = st.GetJobBySlug("multi")
-	root := filepath.Dir(j.PiSession)
-	waitFor(t, "pi to start", func() bool { return readFile(filepath.Join(root, "argv")) != "" })
-	os.WriteFile(j.PiSession, []byte(threadHeader+threadUser+threadAnswer), 0o644)
-	os.WriteFile(filepath.Join(root, "status.json"), []byte(`{"state":"idle"}`), 0o644)
+	first := firstTab(t, svc, j)
+	root := filepath.Dir(filepath.Dir(first.PiSession))
+	waitFor(t, "pi to start", func() bool { return readFile(filepath.Join(filepath.Dir(first.PiSession), "argv")) != "" })
+	os.WriteFile(first.PiSession, []byte(threadHeader+threadUser+threadAnswer), 0o644)
 	st.UpdateJobFields(j.ID, j.Rev, map[string]any{"state": "blocked"})
 	j, _ = st.GetJobBySlug("multi")
 
-	// the only tab stays
-	if err := svc.CloseOwnThread(j); !IsRefusal(err) {
+	if err := svc.CloseThread(j, first); !IsRefusal(err) {
 		t.Fatalf("the last tab cannot be closed: %v", err)
 	}
-
 	ci, err := svc.OpenThread(j, 0, "CI")
 	if err != nil {
 		t.Fatal(err)
@@ -747,92 +761,38 @@ func TestCloseOwnThread(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "CI's pi to start", func() bool { return readFile(filepath.Join(filepath.Dir(ci.PiSession), "argv")) != "" })
-	os.WriteFile(filepath.Join(filepath.Dir(ci.PiSession), "status.json"), []byte(`{"state":"working"}`), 0o644)
-	ownSess := SessionName(j)
-	st.SetKV(scanOffsetKey(jobKey(j)), "11")
-	st.SetKV(scanOffsetKey(threadKey(j, ci)), "22")
-	if list, _ := svc.ThreadList(j); list[0].Name != "Multi" || list[1].Name != "CI" {
-		t.Fatalf("tabs before: %+v", list)
-	}
 
-	// closing the first tab: its pi goes and it stays as a closed thread;
-	// the next tab becomes the job's own pi, keeping its name, its session
-	// and its files where they are
-	if err := svc.CloseOwnThread(j); err != nil {
+	// the first tab closes like any other: its pi goes, its row stays, the
+	// others carry on as they were
+	if err := svc.CloseThread(j, first); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the old own session to go", func() bool { svc.Tmux.Invalidate(); return !svc.Tmux.HasSession(ownSess) })
-	j, _ = st.GetJobBySlug("multi")
-	if j.PiSession != ci.PiSession || j.Tmux != ci.Tmux || j.StartedAt != ci.StartedAt || j.ThreadName != "CI" || OwnName(j) != "CI" {
-		t.Fatalf("the job's own pi after the close: %+v", j)
+	waitFor(t, "the first tab's session to go", func() bool { svc.Tmux.Invalidate(); return !svc.Tmux.HasSession(first.Tmux) })
+	if one, _ := st.GetThread(first.ID); !one.Closed() || one.PiSession != first.PiSession {
+		t.Fatalf("the closed first tab: %+v", one)
 	}
-	if !svc.Tmux.HasSession(j.Tmux) || svc.Tmux.PaneDead(j.Tmux) {
-		t.Fatalf("the promoted pi keeps running")
+	if one, _ := st.GetThread(ci.ID); one.Tmux != ci.Tmux || svc.Tmux.PaneDead(ci.Tmux) {
+		t.Fatalf("CI keeps running as itself: %+v", one)
 	}
-	if svc.Cfg.OwnDir(j) != filepath.Dir(ci.PiSession) || svc.Cfg.JobDir(j) != root {
-		t.Fatalf("dirs: own %s, job %s", svc.Cfg.OwnDir(j), svc.Cfg.JobDir(j))
+	if open, _ := svc.OpenThreads(j); len(open) != 2 || open[0].ID != ci.ID || open[1].ID != docs.ID {
+		t.Fatalf("open tabs after: %+v", open)
 	}
-	if st := svc.Cfg.ReadStatus(j); st == nil || st.State != "working" {
-		t.Fatalf("the promoted pi's status is the job's: %+v", st)
+	if _, lt, err := svc.LookupThreadDir(filepath.Dir(first.PiSession)); err != nil || lt.ID != first.ID {
+		t.Fatalf("the closed first tab's dir still resolves: %v %+v", err, lt)
 	}
-	all, _ := st.ListThreads(j.ID)
-	if len(all) != 2 {
-		t.Fatalf("threads after: %+v", all)
-	}
-	old := all[1]
-	if old.ID <= docs.ID || !old.Closed() || old.Name != "Multi" || old.PiSession != filepath.Join(root, "session.jsonl") {
-		t.Fatalf("the old own pi as a closed thread: %+v", old)
-	}
-	if _, err := st.GetThread(ci.ID); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("the promoted thread's row is gone: %v", err)
-	}
-	if v, _ := st.GetKV(scanOffsetKey(jobKey(j))); v != "22" {
-		t.Fatalf("the scanner follows the promoted session: %q", v)
-	}
-	if v, _ := st.GetKV(scanOffsetKey(threadKey(j, old))); v != "11" {
-		t.Fatalf("the scanner keeps the old session's place under its thread: %q", v)
-	}
-	list, _ := svc.ThreadList(j)
-	if len(list) != 3 || list[0].ID != 0 || list[0].Name != "CI" || list[1].Name != "Docs" || list[2].Name != "Multi" || list[2].State != "closed" {
-		t.Fatalf("tabs after: %+v", list)
-	}
-	open, _ := svc.OpenThreads(j)
-	if len(open) != 1 || open[0].ID != docs.ID {
-		t.Fatalf("open threads after: %+v", open)
-	}
-	// every dir still resolves: the promoted pi's to the job, the old one's
-	// to its thread, Docs' to its thread
-	if lj, lt, err := svc.LookupThreadDir(filepath.Dir(ci.PiSession)); err != nil || lj.ID != j.ID || lt != nil {
-		t.Fatalf("the promoted dir: %v %+v", err, lt)
-	}
-	if _, lt, err := svc.LookupThreadDir(root); err != nil || lt == nil || lt.ID != old.ID {
-		t.Fatalf("the old own dir: %v %+v", err, lt)
-	}
-	if _, lt, err := svc.LookupThreadDir(filepath.Dir(docs.PiSession)); err != nil || lt == nil || lt.ID != docs.ID {
-		t.Fatalf("Docs' dir: %v %+v", err, lt)
-	}
-	// a new thread lands beside the others, under the job's root
 	more, err := svc.OpenThread(j, 0, "More")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if filepath.Dir(filepath.Dir(more.PiSession)) != root {
-		t.Fatalf("a new thread's dir: %s", more.PiSession)
+		t.Fatalf("a new tab lands beside the others: %s", more.PiSession)
 	}
-	// the old own pi's words stay shared
 	up, err := svc.PeerUpdate(j, docs.ID, nil)
 	if err != nil || !strings.Contains(up.Text, `## Thread "Multi" (closed)`) || !strings.Contains(up.Text, "Multi: Done.") {
-		t.Fatalf("the closed first pi still speaks: %v\n%s", err, up.Text)
+		t.Fatalf("the closed first tab still speaks: %v\n%s", err, up.Text)
 	}
-	// and once more: closing the (promoted) first tab hands over to Docs
-	if err := svc.CloseOwnThread(j); err != nil {
-		t.Fatal(err)
-	}
-	j, _ = st.GetJobBySlug("multi")
-	if j.PiSession != docs.PiSession || OwnName(j) != "Docs" {
-		t.Fatalf("second hand-over: %+v", j)
-	}
-	// a fresh start forgets the inherited name
+
+	// cancel and start again: a fresh first tab, named as the job
 	if err := svc.Kill(j); err != nil {
 		t.Fatal(err)
 	}
@@ -840,8 +800,9 @@ func TestCloseOwnThread(t *testing.T) {
 	if err := svc.Submit(j); err != nil {
 		t.Fatal(err)
 	}
-	if j, _ = st.GetJobBySlug("multi"); j.ThreadName != "" || OwnName(j) != "Multi" {
-		t.Fatalf("after a restart: %+v", j)
+	j, _ = st.GetJobBySlug("multi")
+	if again := firstTab(t, svc, j); again.Name != "Multi" || again.ID == first.ID {
+		t.Fatalf("after a restart: %+v", again)
 	}
 }
 
@@ -855,9 +816,10 @@ func TestTabsAlike(t *testing.T) {
 		t.Fatal(err)
 	}
 	j, _ = st.GetJobBySlug("multi")
-	jobDir := filepath.Dir(j.PiSession)
+	first := firstTab(t, svc, j)
+	jobDir := filepath.Dir(first.PiSession)
 	waitFor(t, "pi to start", func() bool { return readFile(filepath.Join(jobDir, "argv")) != "" })
-	os.WriteFile(j.PiSession, []byte(threadHeader+threadUser+threadAnswer), 0o644)
+	os.WriteFile(first.PiSession, []byte(threadHeader+threadUser+threadAnswer), 0o644)
 	status := func(dir, state string) {
 		os.WriteFile(filepath.Join(dir, "status.json"), []byte(`{"state":"`+state+`"}`), 0o644)
 	}
@@ -888,7 +850,7 @@ func TestTabsAlike(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "Escape in the working tabs", func() bool {
-		return strings.Contains(pane(SessionName(j)), "^[") && strings.Contains(pane(ThreadSessionName(j, ci)), "^[")
+		return strings.Contains(pane(ThreadSessionName(j, first)), "^[") && strings.Contains(pane(ThreadSessionName(j, ci)), "^[")
 	})
 	if strings.Contains(pane(ThreadSessionName(j, docs)), "^[") {
 		t.Fatal("a tab that waits on you is left alone")
@@ -899,21 +861,21 @@ func TestTabsAlike(t *testing.T) {
 		t.Fatalf("nothing working: %v", err)
 	}
 
-	// the first tab's own verbs are a tab's: stop, rename, close
-	if err := svc.StopThread(j, nil); err != nil {
+	// the first tab is a tab: stop, rename, close
+	if err := svc.StopThread(j, first); err != nil {
 		t.Fatalf("stop the first tab: %v", err)
 	}
-	if err := svc.RenameThread(j, nil, " Topic  I "); err != nil {
+	if err := svc.RenameThread(j, first, " Topic  I "); err != nil {
 		t.Fatal(err)
 	}
 	j, _ = st.GetJobBySlug("multi")
-	if OwnName(j) != "Topic I" || j.DisplayName() != "Multi" {
-		t.Fatalf("rename the first tab: tab %q, card %q", OwnName(j), j.DisplayName())
+	if one, _ := st.GetThread(first.ID); one.Name != "Topic I" || j.DisplayName() != "Multi" {
+		t.Fatalf("rename the first tab: tab %q, card %q", one.Name, j.DisplayName())
 	}
 	if err := svc.CloseThread(j, old); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.SetTabOrder(j, []int64{ci.ID, 0, docs.ID}); err != nil {
+	if err := svc.SetTabOrder(j, []int64{ci.ID, first.ID, docs.ID}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -931,20 +893,16 @@ func TestTabsAlike(t *testing.T) {
 			t.Fatal(err)
 		}
 		byName = map[string]*store.Thread{}
-		ids := []int64{0}
+		var ids []int64
 		for _, th := range threads {
 			byName[th.Name] = th
 			ids = append(ids, th.ID)
 		}
 		order = svc.TabOrder(job, ids)
 		for _, id := range order {
-			if id == 0 {
-				names = append(names, OwnName(job))
-			} else {
-				for _, th := range threads {
-					if th.ID == id {
-						names = append(names, th.Name)
-					}
+			for _, th := range threads {
+				if th.ID == id {
+					names = append(names, th.Name)
 				}
 			}
 		}

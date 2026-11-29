@@ -70,7 +70,11 @@ func TestPasteAndSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	j, _ = st.GetJobBySlug("p")
-	jobDir := filepath.Dir(j.PiSession)
+	first, err := svc.FirstTab(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobDir := filepath.Dir(first.PiSession)
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		if b, _ := os.ReadFile(filepath.Join(jobDir, "argv")); len(b) > 0 {
 			break

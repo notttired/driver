@@ -63,10 +63,12 @@ export function searchPalette(jobs: readonly WebJob[], lanes: readonly WebLane[]
   const items: PaletteItem[] = [];
   for (const j of ordered) {
     const col = columnLabel(j, laneName);
-    const own = itemOf(j, null, col, terms);
-    if (own) items.push(own);
-    for (const t of j.threads ?? []) {
-      if (t.id === 0) continue;
+    const tabs = j.threads ?? [];
+    if (tabs.length === 0) {
+      const row = itemOf(j, null, col, terms);
+      if (row) items.push(row);
+    }
+    for (const t of tabs) {
       const row = itemOf(j, t, col, terms);
       if (row) items.push(row);
     }
@@ -85,7 +87,7 @@ function columnLabel(j: WebJob, laneName: Map<number, string>): string {
 
 function itemOf(j: WebJob, t: WebThread | null, column: string, terms: readonly string[]): PaletteItem | null {
   const name = jobTitle(j);
-  const title = t ? `${name} · ${t.name}` : name;
+  const title = t && t.name !== name ? `${name} · ${t.name}` : name;
   const token = j.archived ? ARCHIVED_TOKEN : t ? threadStatusToken(t) : statusToken(j);
   const fields = fieldsOf(j, t, column, token);
   let score = 0;

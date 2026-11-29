@@ -46,7 +46,7 @@ func TestDisplayStateAndObserve(t *testing.T) {
 		{"working to ready", store.Job{State: "working"}, true, &pi.Status{State: "ready"}, "ready", "ready", ""},
 	}
 	for _, c := range cases {
-		o := Observe(&c.j, c.live, c.st, now)
+		o := Observe(&c.j, []Observation{ObserveThread(c.j.State, c.j.StartedAt, c.live, c.st, now)})
 		if o.State != c.wantState {
 			t.Errorf("%s: state %q want %q", c.name, o.State, c.wantState)
 		}
@@ -59,6 +59,9 @@ func TestDisplayStateAndObserve(t *testing.T) {
 		if o.Pi == nil || o.Pi.State != c.want || o.Pi.Reason != c.reason {
 			t.Errorf("%s: pi = %+v", c.name, o.Pi)
 		}
+	}
+	if o := Observe(&store.Job{State: "working"}, nil); o.State != "blocked" || o.Pi.Reason != "exited" {
+		t.Errorf("an open job with no tab: %+v", o)
 	}
 	if DisplayState(&store.Job{State: ""}) != "draft" || DisplayState(&store.Job{State: "weird"}) != "draft" || DisplayState(&store.Job{State: "blocked"}) != "blocked" || DisplayState(&store.Job{State: "ready"}) != "draft" {
 		t.Error("DisplayState")
@@ -127,22 +130,28 @@ func TestHoldBlocked(t *testing.T) {
 func TestLaunchCommand(t *testing.T) {
 	cfg := Config{Home: "/h o/me", Port: 7781, PiFlags: []string{"-a", "--x"}}
 	j := &store.Job{ID: 7, Slug: "my-job", Name: "My Job", Model: "it's"}
-	cmd := cfg.LaunchCommand(j, "/opt/bin/pi", "/h o/me/jobs/my-job-7", "/h o/me/jobs/my-job-7/session.jsonl")
-	want := `env DRIVER_JOB_DIR='/h o/me/jobs/my-job-7' DRIVER_JOB_SLUG='my-job' DRIVER_SERVE='http://127.0.0.1:7781' '/opt/bin/pi' --session '/h o/me/jobs/my-job-7/session.jsonl' --name 'My Job' --model 'it'\''s' -e '/h o/me/ext/driver.ts' '-a' '--x'`
+	tab := &store.Thread{ID: 3, Name: "My Job"}
+	cmd := cfg.ThreadLaunchCommand(j, tab, "/opt/bin/pi", "/h o/me/jobs/my-job-7/t3/session.jsonl")
+	want := `env DRIVER_JOB_DIR='/h o/me/jobs/my-job-7/t3' DRIVER_JOB_SLUG='my-job' DRIVER_SERVE='http://127.0.0.1:7781' '/opt/bin/pi' --session '/h o/me/jobs/my-job-7/t3/session.jsonl' --name 'My Job' --model 'it'\''s' -e '/h o/me/ext/driver.ts' '-a' '--x'`
 	if cmd != want {
 		t.Fatalf("\n got %s\nwant %s", cmd, want)
 	}
+	tab.Name = "CI"
+	if cmd := cfg.ThreadLaunchCommand(j, tab, "pi", "/d/session.jsonl"); !strings.Contains(cmd, "--name 'My Job · CI'") {
+		t.Fatalf("a tab with a name of its own: %s", cmd)
+	}
 	j.Model = ""
 	j.Name = "" // no name recorded: pi's session is called after the slug
+	tab.Name = "my-job"
 	cfg.PiFlags = nil
-	cmd = cfg.LaunchCommand(j, "pi", "/d", "/d/session.jsonl")
+	cmd = cfg.ThreadLaunchCommand(j, tab, "pi", "/d/session.jsonl")
 	if strings.Contains(cmd, "--model") || !strings.Contains(cmd, "--name 'my-job'") || strings.Contains(cmd, " -- ") || !strings.HasSuffix(cmd, "-e '/h o/me/ext/driver.ts'") {
 		t.Fatalf("bare cmd: %s", cmd)
 	}
 	if ShellQuote(`a'b`) != `'a'\''b'` {
 		t.Fatal("ShellQuote")
 	}
-	cmd = cfg.LaunchCommand(j, "pi", "/d", "/d/session.jsonl", "continue")
+	cmd = cfg.ThreadLaunchCommand(j, tab, "pi", "/d/session.jsonl", "continue")
 	if !strings.HasSuffix(cmd, "-e '/h o/me/ext/driver.ts' -- 'continue'") {
 		t.Fatalf("cmd with a first prompt: %s", cmd)
 	}
@@ -154,31 +163,27 @@ func TestPlanRetry(t *testing.T) {
 	answered := pi.Conversation{Messages: []pi.Message{user, {Role: "assistant", Text: "Done."}}}
 	interrupted := pi.Conversation{Messages: []pi.Message{user, {Role: "assistant", End: "aborted"}}}
 	cutOff := pi.Conversation{Messages: []pi.Message{user}, Pending: true}
-	blocked, working := &store.Job{State: "blocked"}, &store.Job{State: "working"}
 	idle, dialog, aborted := &pi.Status{State: "idle"}, &pi.Status{State: "dialog"}, &pi.Status{State: "aborted"}
 	cases := []struct {
 		name string
-		j    *store.Job
 		live bool
 		st   *pi.Status
 		conv pi.Conversation
 		want RetryPlan
 	}{
-		{"pi gave up on the network", blocked, true, idle, failed, RetryContinue},
-		{"pi answered and waits on you", blocked, true, idle, answered, RetryNone},
-		{"pi asks you something", blocked, true, dialog, failed, RetryNone},
-		{"you stopped it", blocked, true, aborted, interrupted, RetryNone},
-		{"no word from pi yet", blocked, true, nil, failed, RetryNone},
-		{"pi exited after answering", blocked, false, nil, answered, RetryRestart},
-		{"pi exited on a failed turn", blocked, false, idle, failed, RetryResume},
-		{"pi exited mid-turn", blocked, false, nil, cutOff, RetryResume},
-		{"pi exited after you stopped it", blocked, false, aborted, interrupted, RetryRestart},
-		{"pi exited before anything was said", blocked, false, nil, pi.Conversation{}, RetryRestart},
-		{"not blocked", working, true, idle, failed, RetryNone},
-		{"archived", &store.Job{State: "blocked", ArchivedAt: 9}, false, nil, failed, RetryNone},
+		{"pi gave up on the network", true, idle, failed, RetryContinue},
+		{"pi answered and waits on you", true, idle, answered, RetryNone},
+		{"pi asks you something", true, dialog, failed, RetryNone},
+		{"you stopped it", true, aborted, interrupted, RetryNone},
+		{"no word from pi yet", true, nil, failed, RetryNone},
+		{"pi exited after answering", false, nil, answered, RetryRestart},
+		{"pi exited on a failed turn", false, idle, failed, RetryResume},
+		{"pi exited mid-turn", false, nil, cutOff, RetryResume},
+		{"pi exited after you stopped it", false, aborted, interrupted, RetryRestart},
+		{"pi exited before anything was said", false, nil, pi.Conversation{}, RetryRestart},
 	}
 	for _, c := range cases {
-		if got := PlanRetry(c.j, c.live, c.st, c.conv); got != c.want {
+		if got := planRetry(c.live, c.st, c.conv); got != c.want {
 			t.Errorf("%s: %q want %q", c.name, got, c.want)
 		}
 	}
@@ -217,7 +222,8 @@ func TestRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	j, _ = st.GetJobBySlug("flaky")
-	sess, jobDir := SessionName(j), filepath.Dir(j.PiSession)
+	tab := firstTab(t, svc, j)
+	sess, jobDir := ThreadSessionName(j, tab), filepath.Dir(tab.PiSession)
 	read := func(name string) string {
 		b, _ := os.ReadFile(filepath.Join(jobDir, name))
 		return string(b)
@@ -235,7 +241,7 @@ func TestRetry(t *testing.T) {
 		t.Helper()
 		body := `{"type":"session","version":3,"id":"h"}` + "\n" +
 			`{"type":"message","id":"u1","parentId":"h","message":{"role":"user","content":"Go."}}` + "\n" + last + "\n"
-		if err := os.WriteFile(j.PiSession, []byte(body), 0o644); err != nil {
+		if err := os.WriteFile(tab.PiSession, []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -281,12 +287,14 @@ func TestRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor("pi to start again", func() bool { return read("argv") != "" })
-	if args := read("argv"); !strings.Contains(args, "--session\n"+j.PiSession+"\n") || !strings.HasSuffix(args, "--\ncontinue\n") {
+	if args := read("argv"); !strings.Contains(args, "--session\n"+tab.PiSession+"\n") || !strings.HasSuffix(args, "--\ncontinue\n") {
 		t.Fatalf("a failed turn resumes with continue:\n%s", args)
 	}
-	got, _ := st.GetJobBySlug("flaky")
-	if got.State != "working" || got.AttentionAt != 0 || got.Tmux != sess || got.PiSession != j.PiSession || svc.Tmux.PaneDead(sess) {
+	if got, _ := st.GetThread(tab.ID); got.Tmux != sess || got.PiSession != tab.PiSession || svc.Tmux.PaneDead(sess) {
 		t.Fatalf("after resume: %+v", got)
+	}
+	if got, _ := st.GetJobBySlug("flaky"); got.State != "working" || got.AttentionAt != 0 {
+		t.Fatalf("a resumed tab puts its job in WORKING at once: %+v", got)
 	}
 	if order, _ := st.GetBoardOrder(); !equalIDs(order["working"], []int64{j.ID}) {
 		t.Fatalf("a resumed job arrives in WORKING: %v", order)
@@ -344,8 +352,11 @@ func TestRetryAtStart(t *testing.T) {
 			}
 		}
 	}
+	tabs := map[string]*store.Thread{}
+	dir := func(j *store.Job) string { return filepath.Dir(tabs[j.Slug].PiSession) }
+	sessOf := func(j *store.Job) string { return ThreadSessionName(j, tabs[j.Slug]) }
 	read := func(j *store.Job, name string) string {
-		b, _ := os.ReadFile(filepath.Join(filepath.Dir(j.PiSession), name))
+		b, _ := os.ReadFile(filepath.Join(dir(j), name))
 		return string(b)
 	}
 	answered := `{"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant","content":[{"type":"text","text":"Done."}],"stopReason":"stop"}}`
@@ -359,13 +370,14 @@ func TestRetryAtStart(t *testing.T) {
 			t.Fatal(err)
 		}
 		j, _ = st.GetJobBySlug(slug)
+		tabs[slug] = firstTab(t, svc, j)
 		waitFor(slug+"'s pi to start", func() bool { return read(j, "argv") != "" })
 		body := `{"type":"session","version":3,"id":"h"}` + "\n" +
 			`{"type":"message","id":"u1","parentId":"h","message":{"role":"user","content":"Go."}}` + "\n" + lastTurn
-		if err := os.WriteFile(j.PiSession, []byte(body), 0o644); err != nil {
+		if err := os.WriteFile(tabs[slug].PiSession, []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		os.WriteFile(filepath.Join(filepath.Dir(j.PiSession), "status.json"), []byte(`{"state":"`+status+`"}`), 0o644)
+		os.WriteFile(filepath.Join(dir(j), "status.json"), []byte(`{"state":"`+status+`"}`), 0o644)
 		if _, err := st.UpdateJobFields(j.ID, j.Rev, map[string]any{"state": state}); err != nil {
 			t.Fatal(err)
 		}
@@ -376,8 +388,8 @@ func TestRetryAtStart(t *testing.T) {
 	midTurn := open("mid-turn", "working", "working", "")
 	waiting := open("waiting", "blocked", "idle", answered+"\n")
 	svc.Tmux.run("kill-server")
-	os.Remove(filepath.Join(filepath.Dir(midTurn.PiSession), "argv"))
-	os.Remove(filepath.Join(filepath.Dir(waiting.PiSession), "argv"))
+	os.Remove(filepath.Join(dir(midTurn), "argv"))
+	os.Remove(filepath.Join(dir(waiting), "argv"))
 	survivor := open("survivor", "blocked", "idle", answered+"\n")
 	quitter := open("quitter", "blocked", "idle", answered+"\n")
 
@@ -390,33 +402,33 @@ func TestRetryAtStart(t *testing.T) {
 		}
 	}
 	tick()
-	svc.Tmux.run("send-keys", "-t", "="+SessionName(quitter)+":", "C-d")
-	waitFor("the quitter's pi to exit", func() bool { return svc.Tmux.PaneDead(SessionName(quitter)) })
-	os.Remove(filepath.Join(filepath.Dir(quitter.PiSession), "argv"))
+	svc.Tmux.run("send-keys", "-t", "="+sessOf(quitter)+":", "C-d")
+	waitFor("the quitter's pi to exit", func() bool { return svc.Tmux.PaneDead(sessOf(quitter)) })
+	os.Remove(filepath.Join(dir(quitter), "argv"))
 	tick()
 	tick()
 
 	waitFor("the mid-turn job's pi to come back", func() bool { return read(midTurn, "argv") != "" })
-	if args := read(midTurn, "argv"); !strings.Contains(args, "--session\n"+midTurn.PiSession+"\n") || !strings.HasSuffix(args, "--\ncontinue\n") {
+	if args := read(midTurn, "argv"); !strings.Contains(args, "--session\n"+tabs["mid-turn"].PiSession+"\n") || !strings.HasSuffix(args, "--\ncontinue\n") {
 		t.Fatalf("a turn cut off by the shutdown resumes with continue:\n%s", args)
 	}
-	if got, _ := st.GetJobBySlug("mid-turn"); got.State != "working" || svc.Tmux.PaneDead(SessionName(got)) {
+	if got, _ := st.GetJobBySlug("mid-turn"); got.State != "working" || svc.Tmux.PaneDead(sessOf(got)) {
 		t.Fatalf("mid-turn after start: %+v", got)
 	}
 
 	waitFor("the waiting job's pi to come back", func() bool { return read(waiting, "argv") != "" })
-	if args := read(waiting, "argv"); !strings.Contains(args, "--session\n"+waiting.PiSession+"\n") || strings.Contains(args, "continue") {
+	if args := read(waiting, "argv"); !strings.Contains(args, "--session\n"+tabs["waiting"].PiSession+"\n") || strings.Contains(args, "continue") {
 		t.Fatalf("a job that waited on you comes back at its prompt:\n%s", args)
 	}
-	if got, _ := st.GetJobBySlug("waiting"); got.State != "blocked" || svc.Tmux.PaneDead(SessionName(got)) {
+	if got, _ := st.GetJobBySlug("waiting"); got.State != "blocked" || svc.Tmux.PaneDead(sessOf(got)) {
 		t.Fatalf("waiting after start: %+v", got)
 	}
 
-	if got, _ := st.GetJobBySlug("survivor"); got.Tmux != survivor.Tmux || got.StartedAt != survivor.StartedAt || svc.Tmux.PaneDead(SessionName(got)) {
+	if got, _ := st.GetThread(tabs["survivor"].ID); got.Tmux != tabs["survivor"].Tmux || got.StartedAt != tabs["survivor"].StartedAt || svc.Tmux.PaneDead(sessOf(survivor)) {
 		t.Fatalf("a job whose pi was up is left alone: %+v", got)
 	}
 
-	if got, _ := st.GetJobBySlug("quitter"); got.State != "blocked" || !svc.Tmux.PaneDead(SessionName(got)) || read(quitter, "argv") != "" {
+	if got, _ := st.GetJobBySlug("quitter"); got.State != "blocked" || !svc.Tmux.PaneDead(sessOf(got)) || read(quitter, "argv") != "" {
 		t.Fatalf("a pi that exits once driver is up stays exited: %+v", got)
 	}
 }
@@ -506,6 +518,12 @@ func TestLinkURL(t *testing.T) {
 	}
 }
 
+func tabOn(st *store.Store, j *store.Job, session string) *store.Thread {
+	tab := &store.Thread{JobID: j.ID, Name: j.Slug, PiSession: session}
+	st.CreateThread(tab)
+	return tab
+}
+
 func TestPRScanner(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "d.db"))
 	if err != nil {
@@ -515,17 +533,17 @@ func TestPRScanner(t *testing.T) {
 	j := &store.Job{Slug: "s", State: "working"}
 	st.CreateJob(j)
 	sess := filepath.Join(t.TempDir(), "session.jsonl")
-	j.PiSession = sess
+	tab := tabOn(st, j, sess)
 	call := `{"type":"message","id":"a1","message":{"role":"assistant","content":[{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"gh pr create --fill"}},{"type":"toolCall","id":"c2","name":"bash","arguments":{"command":"ls"}}]}}` + "\n"
 	os.WriteFile(sess, []byte(`{"type":"session","version":3}`+"\n"+call+`{"type":"message","id":"a2","message":{"role":"toolResult","toolCallId":"c2","content":[{"type":"text","text":"https://github.com/o/r/pull/99"}]}}`+"\n"), 0o644)
 	sc := newSessionScanner(st)
-	if err := sc.scan(j); err != nil {
+	if err := sc.scanThread(j, tab); err != nil {
 		t.Fatal(err)
 	}
 	if ls, _ := st.ListLinks(j.ID); len(ls) != 0 {
 		t.Fatalf("a non-create result must not attach: %+v", ls)
 	}
-	if v, _ := st.GetKV(scanPendingKey(jobKey(j))); v != `["c1"]` {
+	if v, _ := st.GetKV(scanPendingKey(threadKey(j, tab))); v != `["c1"]` {
 		t.Fatalf("pending = %q", v)
 	}
 	// restart: a fresh scanner reloads pending from kv, then the result lands
@@ -533,23 +551,23 @@ func TestPRScanner(t *testing.T) {
 	f, _ := os.OpenFile(sess, os.O_APPEND|os.O_WRONLY, 0)
 	f.WriteString(`{"type":"message","id":"a3","message":{"role":"toolResult","toolCallId":"c1","content":[{"type":"text","text":"https://github.com/o/r/pull/12\nhttps://github.com/o/r/pull/12\n"}]}}` + "\n" + `{"type":"usage"}` + "\n" + `{"partial":`)
 	f.Close()
-	if err := sc.scan(j); err != nil {
+	if err := sc.scanThread(j, tab); err != nil {
 		t.Fatal(err)
 	}
 	ls, _ := st.ListLinks(j.ID)
 	if len(ls) != 1 || ls[0].URL != "https://github.com/o/r/pull/12" || ls[0].Kind != "github_pr" || ls[0].Mentions != 1 || ls[0].Yours {
 		t.Fatalf("links = %+v", ls)
 	}
-	if _, err := st.GetKV(scanPendingKey(jobKey(j))); err == nil {
+	if _, err := st.GetKV(scanPendingKey(threadKey(j, tab))); err == nil {
 		t.Fatal("pending must be cleared")
 	}
-	off, _ := st.GetKV(scanOffsetKey(jobKey(j)))
+	off, _ := st.GetKV(scanOffsetKey(threadKey(j, tab)))
 	info, _ := os.Stat(sess)
 	if off == "" || off == "0" || off == strconv.FormatInt(info.Size(), 10) {
 		t.Fatalf("offset %q must stop before the partial line (size %d)", off, info.Size())
 	}
 	// rescanning is idempotent
-	if err := sc.scan(j); err != nil {
+	if err := sc.scanThread(j, tab); err != nil {
 		t.Fatal(err)
 	}
 	if ls, _ := st.ListLinks(j.ID); len(ls) != 1 {
@@ -571,7 +589,7 @@ func TestConversationLinkScanner(t *testing.T) {
 	j := &store.Job{Slug: "u", State: "working"}
 	st.CreateJob(j)
 	sess := filepath.Join(t.TempDir(), "session.jsonl")
-	j.PiSession = sess
+	tab := tabOn(st, j, sess)
 	lines := []string{
 		`{"type":"session","version":3}`,
 		`{"type":"message","id":"u1","message":{"role":"user","content":[{"type":"text","text":"ticket https://linear.app/t/issue/X-1 and the PR https://github.com/o/r/pull/5. notes: (https://example.com/doc)"},{"type":"image","data":"x"}],"timestamp":1}}`,
@@ -581,7 +599,7 @@ func TestConversationLinkScanner(t *testing.T) {
 	}
 	os.WriteFile(sess, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
 	sc := newSessionScanner(st)
-	if err := sc.scan(j); err != nil {
+	if err := sc.scanThread(j, tab); err != nil {
 		t.Fatal(err)
 	}
 	read := func() []string {
@@ -603,8 +621,8 @@ func TestConversationLinkScanner(t *testing.T) {
 		t.Fatalf("\n got %q\nwant %q", got, want)
 	}
 	// rescanning attaches nothing twice and counts nothing twice
-	st.DeleteKV(scanOffsetKey(jobKey(j)))
-	if err := sc.scan(j); err != nil {
+	st.DeleteKV(scanOffsetKey(threadKey(j, tab)))
+	if err := sc.scanThread(j, tab); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(); strings.Join(got, "|") != strings.Join(want, "|") {
@@ -620,14 +638,14 @@ func TestLinkScannerOnePerPage(t *testing.T) {
 	defer st.Close()
 	j := &store.Job{Slug: "pages", State: "working"}
 	st.CreateJob(j)
-	j.PiSession = filepath.Join(t.TempDir(), "session.jsonl")
+	tab := tabOn(st, j, filepath.Join(t.TempDir(), "session.jsonl"))
 	lines := []string{
 		`{"type":"session","version":3}`,
 		`{"type":"message","id":"u1","message":{"role":"user","content":"review https://github.com/o/r/pull/5/files and https://example.com/doc/"}}`,
 		`{"type":"message","id":"a1","message":{"role":"assistant","content":[{"type":"text","text":"Replied on https://github.com/o/r/pull/5#discussion_r1 and https://github.com/o/r/pull/5#discussion_r2; https://example.com/doc#usage has it."}]}}`,
 	}
-	os.WriteFile(j.PiSession, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
-	if err := newSessionScanner(st).scan(j); err != nil {
+	os.WriteFile(tab.PiSession, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+	if err := newSessionScanner(st).scanThread(j, tab); err != nil {
 		t.Fatal(err)
 	}
 	ls, _ := st.ListLinks(j.ID)
@@ -664,23 +682,24 @@ func TestLinkArrival(t *testing.T) {
 	}
 	want := "https://x.io/new 2026-11-02T09:00:00Z|https://x.io/old 2026-10-28T13:00:00Z"
 
-	scanned := &store.Job{Slug: "scanned", State: "working", PiSession: sess}
+	scanned := &store.Job{Slug: "scanned", State: "working"}
 	st.CreateJob(scanned)
-	if err := newSessionScanner(st).scan(scanned); err != nil {
+	if err := newSessionScanner(st).scanThread(scanned, tabOn(st, scanned, sess)); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(scanned); got != want {
 		t.Fatalf("\n got %s\nwant %s", got, want)
 	}
 
-	before := &store.Job{Slug: "before", State: "working", PiSession: sess}
+	before := &store.Job{Slug: "before", State: "working"}
 	st.CreateJob(before)
+	btab := tabOn(st, before, sess)
 	st.AddLink(before.ID, "url", "https://x.io/new")
 	st.AddLink(before.ID, "url", "https://x.io/old")
 	st.SetKV(scanGenerationKey, scanGeneration)
-	st.SetKV(scanOffsetKey(jobKey(before)), strconv.Itoa(len(body)))
-	st.SetKV(scanMentionsKey(jobKey(before)), "0")
-	if err := newSessionScanner(st).scan(before); err != nil {
+	st.SetKV(scanOffsetKey(threadKey(before, btab)), strconv.Itoa(len(body)))
+	st.SetKV(scanMentionsKey(threadKey(before, btab)), "0")
+	if err := newSessionScanner(st).scanThread(before, btab); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(before); got != want {
@@ -699,7 +718,7 @@ func TestMentionBackfill(t *testing.T) {
 	defer st.Close()
 	j := &store.Job{Slug: "b", State: "working"}
 	st.CreateJob(j)
-	j.PiSession = filepath.Join(t.TempDir(), "session.jsonl")
+	tab := tabOn(st, j, filepath.Join(t.TempDir(), "session.jsonl"))
 	lines := []string{
 		`{"type":"session","version":3}`,
 		`{"type":"message","id":"u1","message":{"role":"user","content":"see https://x.io/kept"}}`,
@@ -707,12 +726,12 @@ func TestMentionBackfill(t *testing.T) {
 		`{"type":"message","id":"r1","message":{"role":"toolResult","toolCallId":"c1","content":[{"type":"text","text":"https://github.com/o/r/pull/3"}]}}`,
 	}
 	body := strings.Join(lines, "\n") + "\n"
-	os.WriteFile(j.PiSession, []byte(body), 0o644)
+	os.WriteFile(tab.PiSession, []byte(body), 0o644)
 	st.AddLink(j.ID, "url", "https://x.io/kept")
 	st.AddLink(j.ID, "github_pr", "https://github.com/o/r/pull/3")
 	st.SetKV(scanGenerationKey, scanGeneration)
-	st.SetKV(scanOffsetKey(jobKey(j)), strconv.Itoa(len(body)))
-	st.SetKV(scanMentionsKey(jobKey(j)), "0")
+	st.SetKV(scanOffsetKey(threadKey(j, tab)), strconv.Itoa(len(body)))
+	st.SetKV(scanMentionsKey(threadKey(j, tab)), "0")
 
 	read := func() []string {
 		ls, _ := st.ListLinks(j.ID)
@@ -723,27 +742,27 @@ func TestMentionBackfill(t *testing.T) {
 		return got
 	}
 	sc := newSessionScanner(st)
-	if err := sc.scan(j); err != nil {
+	if err := sc.scanThread(j, tab); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"https://github.com/o/r/pull/3 1 yours=false", "https://x.io/kept 2 yours=true"}
 	if got := read(); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("\n got %q\nwant %q", got, want)
 	}
-	if v, err := st.GetKV(scanMentionsKey(jobKey(j))); !errors.Is(err, store.ErrNotFound) {
+	if v, err := st.GetKV(scanMentionsKey(threadKey(j, tab))); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("the backfill mark must go once it caught up: %q %v", v, err)
 	}
-	if err := newSessionScanner(st).scan(j); err != nil {
+	if err := newSessionScanner(st).scanThread(j, tab); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("a second scan counted again\n got %q\nwant %q", got, want)
 	}
 
-	f, _ := os.OpenFile(j.PiSession, os.O_APPEND|os.O_WRONLY, 0)
+	f, _ := os.OpenFile(tab.PiSession, os.O_APPEND|os.O_WRONLY, 0)
 	f.WriteString(`{"type":"message","id":"a2","message":{"role":"assistant","content":[{"type":"text","text":"https://x.io/removed is back, https://x.io/kept too"}]}}` + "\n")
 	f.Close()
-	if err := sc.scan(j); err != nil {
+	if err := sc.scanThread(j, tab); err != nil {
 		t.Fatal(err)
 	}
 	want = []string{"https://x.io/removed 1 yours=false", "https://github.com/o/r/pull/3 1 yours=false", "https://x.io/kept 3 yours=true"}
@@ -763,9 +782,9 @@ func TestScanGeneration(t *testing.T) {
 	defer st.Close()
 	j := &store.Job{Slug: "g", State: "working"}
 	st.CreateJob(j)
-	j.PiSession = filepath.Join(t.TempDir(), "session.jsonl")
-	os.WriteFile(j.PiSession, []byte(`{"type":"message","message":{"role":"user","content":"see https://example.com/once"}}`+"\n"), 0o644)
-	if err := newSessionScanner(st).scan(j); err != nil {
+	tab := tabOn(st, j, filepath.Join(t.TempDir(), "session.jsonl"))
+	os.WriteFile(tab.PiSession, []byte(`{"type":"message","message":{"role":"user","content":"see https://example.com/once"}}`+"\n"), 0o644)
+	if err := newSessionScanner(st).scanThread(j, tab); err != nil {
 		t.Fatal(err)
 	}
 	if v, _ := st.GetKV(scanGenerationKey); v != scanGeneration {
@@ -779,7 +798,7 @@ func TestScanGeneration(t *testing.T) {
 	}
 	// same generation: a fresh scanner starts at the saved offset and sees nothing new
 	unlink()
-	if err := newSessionScanner(st).scan(j); err != nil {
+	if err := newSessionScanner(st).scanThread(j, tab); err != nil {
 		t.Fatal(err)
 	}
 	if ls, _ := st.ListLinks(j.ID); len(ls) != 0 {
@@ -787,7 +806,7 @@ func TestScanGeneration(t *testing.T) {
 	}
 	// an older generation on disk: the offset is forgotten and the link comes back
 	st.SetKV(scanGenerationKey, "1")
-	if err := newSessionScanner(st).scan(j); err != nil {
+	if err := newSessionScanner(st).scanThread(j, tab); err != nil {
 		t.Fatal(err)
 	}
 	if ls, _ := st.ListLinks(j.ID); len(ls) != 1 || ls[0].URL != "https://example.com/once" {
@@ -945,8 +964,11 @@ func TestFork(t *testing.T) {
 	}
 	if fork.Slug != "orig-fork" || fork.Name != "Original fork" || fork.Dir != work || fork.Model != "sonnet" ||
 		fork.Color != "red" || fork.Spec != "the brief" || fork.Notes != "remember this" ||
-		fork.State != "" || fork.PiSession != "" || fork.Tmux != "" || fork.ID == src.ID {
+		fork.State != "" || fork.ID == src.ID {
 		t.Fatalf("draft fork: %+v", fork)
+	}
+	if tabs, _ := st.ListThreads(fork.ID); len(tabs) != 0 {
+		t.Fatalf("a draft's fork has no tabs: %+v", tabs)
 	}
 	ls, _ := st.ListLinks(fork.ID)
 	if len(ls) != 2 || ls[0].URL != "https://example.com/doc" || ls[1].URL != "https://github.com/o/r/pull/9" || ls[1].Kind != "github_pr" ||
@@ -1015,8 +1037,13 @@ func TestFork(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := st.UpdateJobFields(done.ID, done.Rev, map[string]any{
-		"state": "done", "outcome": "accepted", "pi_session": sessionFile, "started_at": int64(100), "finished_at": int64(200),
+		"state": "done", "outcome": "accepted", "started_at": int64(100), "finished_at": int64(200),
 	}); err != nil {
+		t.Fatal(err)
+	}
+	doneTab := &store.Thread{JobID: done.ID, Name: "Done Job", PiSession: sessionFile, StartedAt: 100, ClosedAt: 200}
+	st.CreateThread(doneTab)
+	if err := svc.setDoneTabs(done, []int64{doneTab.ID}); err != nil {
 		t.Fatal(err)
 	}
 	done, _ = st.GetJobBySlug("done-job")
@@ -1024,12 +1051,17 @@ func TestFork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f2Dir := svc.Cfg.FreshJobDir(f2)
-	if f2.State != "done" || f2.Outcome != "accepted" || f2.StartedAt != 100 || f2.FinishedAt != 200 || f2.Tmux != "" ||
-		f2.Name != "" || f2.DisplayName() != "done-fork" || f2.PiSession != filepath.Join(f2Dir, "session.jsonl") {
-		t.Fatalf("done fork: %+v", f2)
+	f2Tabs, _ := st.ListThreads(f2.ID)
+	if f2.State != "done" || f2.Outcome != "accepted" || f2.StartedAt != 100 || f2.FinishedAt != 200 ||
+		f2.Name != "" || f2.DisplayName() != "done-fork" || len(f2Tabs) != 1 {
+		t.Fatalf("done fork: %+v %+v", f2, f2Tabs)
 	}
-	copied, err := os.ReadFile(f2.PiSession)
+	f2Tab := f2Tabs[0]
+	f2Dir := filepath.Dir(f2Tab.PiSession)
+	if !f2Tab.Closed() || f2Tab.Name != "Done Job" || filepath.Dir(f2Dir) != svc.Cfg.FreshJobDir(f2) {
+		t.Fatalf("the done fork's tab, closed, in its own dir: %+v", f2Tab)
+	}
+	copied, err := os.ReadFile(f2Tab.PiSession)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1044,7 +1076,7 @@ func TestFork(t *testing.T) {
 	if back, _ := os.ReadFile(sessionFile); string(back) != transcript {
 		t.Error("the original transcript changed")
 	}
-	if off, err := st.GetKV(scanOffsetKey(jobKey(f2))); err != nil || off != strconv.Itoa(len(copied)) {
+	if off, err := st.GetKV(scanOffsetKey(threadKey(f2, f2Tab))); err != nil || off != strconv.Itoa(len(copied)) {
 		t.Errorf("fork scan offset %q %v (file is %d bytes)", off, err, len(copied))
 	}
 	order, _ = st.GetBoardOrder()
@@ -1067,7 +1099,7 @@ func TestFork(t *testing.T) {
 	// an open job whose tools cannot be resolved, or whose dir is gone, is
 	// refused before anything is made
 	open, _ := svc.Create("open-job", "", work, "")
-	if _, err := st.UpdateJobFields(open.ID, open.Rev, map[string]any{"state": "working", "started_at": int64(1000), "tmux": "drv-open-job-0"}); err != nil {
+	if _, err := st.UpdateJobFields(open.ID, open.Rev, map[string]any{"state": "working", "started_at": int64(1000)}); err != nil {
 		t.Fatal(err)
 	}
 	open, _ = st.GetJobBySlug("open-job")
@@ -1130,7 +1162,9 @@ func TestArchiveStale(t *testing.T) {
 		t.Fatal(err)
 	}
 	live := put("done-live", "done")
-	if err := svc.Tmux.NewSession(FreshSessionName(live), work, "w", live.Slug, "sleep 60"); err != nil {
+	liveTab := &store.Thread{JobID: live.ID, Name: "done-live", Tmux: FreshSessionName(live) + "-t1"}
+	st.CreateThread(liveTab)
+	if err := svc.Tmux.NewSession(liveTab.Tmux, work, "w", live.Slug, "sleep 60"); err != nil {
 		t.Fatal(err)
 	}
 	active := func() []string {
@@ -1209,17 +1243,17 @@ func TestFollowSession(t *testing.T) {
 	if err := os.WriteFile(launched, []byte(header+line("a", "null", "see https://example.com/first")), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.UpdateJobFields(j.ID, j.Rev, map[string]any{"state": "working", "pi_session": launched, "started_at": int64(100)}); err != nil {
+	if _, err := st.UpdateJobFields(j.ID, j.Rev, map[string]any{"state": "working", "started_at": int64(100)}); err != nil {
 		t.Fatal(err)
 	}
 	j, _ = st.GetJobBySlug("mover")
-	if err := d.scanner.scan(j); err != nil { // the launch file: a link and a saved offset
+	tab := tabOn(st, j, launched)
+	if err := d.scanner.scanThread(j, tab); err != nil { // the launch file: a link and a saved offset
 		t.Fatal(err)
 	}
-	if off, err := st.GetKV(scanOffsetKey(jobKey(j))); err != nil || off == "0" {
+	if off, err := st.GetKV(scanOffsetKey(threadKey(j, tab))); err != nil || off == "0" {
 		t.Fatalf("offset after the first scan: %q %v", off, err)
 	}
-	rev := j.Rev
 
 	// nothing to follow: no path, the launch file (also under another
 	// spelling), a file pi has not written yet, a file outside the job dir
@@ -1228,18 +1262,18 @@ func TestFollowSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range []string{"", launched, filepath.Join(jobDir, ".", "session.jsonl"), filepath.Join(jobDir, "ghost.jsonl"), outside} {
-		if err := d.followSession(j, p); err != nil {
+		if err := d.followThreadSession(j, tab, p); err != nil {
 			t.Fatalf("follow %q: %v", p, err)
 		}
-		if j.PiSession != launched || j.Rev != rev {
-			t.Fatalf("follow %q moved the job: %+v", p, j)
+		if tab.PiSession != launched {
+			t.Fatalf("follow %q moved the tab: %+v", p, tab)
 		}
 	}
-	if d.elsewhere[jobKey(j)] != outside {
-		t.Errorf("the outside path is remembered so it is logged once: %q", d.elsewhere[jobKey(j)])
+	if d.elsewhere[threadKey(j, tab)] != outside {
+		t.Errorf("the outside path is remembered so it is logged once: %q", d.elsewhere[threadKey(j, tab)])
 	}
-	if got, _ := st.GetJobBySlug("mover"); got.PiSession != launched || got.Rev != rev {
-		t.Fatalf("stored job moved: %+v", got)
+	if got, _ := st.GetThread(tab.ID); got.PiSession != launched {
+		t.Fatalf("stored tab moved: %+v", got)
 	}
 
 	// pi's /fork: a new file beside the launch file holding the branch and
@@ -1250,25 +1284,25 @@ func TestFollowSession(t *testing.T) {
 	if err := os.WriteFile(moved, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.followSession(j, moved); err != nil {
+	if err := d.followThreadSession(j, tab, moved); err != nil {
 		t.Fatal(err)
 	}
-	if j.PiSession != moved || j.Rev == rev {
-		t.Fatalf("job after the move: %+v", j)
+	if tab.PiSession != moved {
+		t.Fatalf("tab after the move: %+v", tab)
 	}
-	if got, _ := st.GetJobBySlug("mover"); got.PiSession != moved || got.Rev != j.Rev {
-		t.Fatalf("stored job after the move: %+v (in memory rev %d)", got, j.Rev)
+	if got, _ := st.GetThread(tab.ID); got.PiSession != moved {
+		t.Fatalf("stored tab after the move: %+v", got)
 	}
-	if v, err := st.GetKV(scanOffsetKey(jobKey(j))); err == nil {
+	if v, err := st.GetKV(scanOffsetKey(threadKey(j, tab))); err == nil {
 		t.Fatalf("the scan offset must be forgotten, still %q", v)
 	}
-	if _, ok := d.elsewhere[jobKey(j)]; ok {
-		t.Error("the outside note goes once the job moved")
+	if _, ok := d.elsewhere[threadKey(j, tab)]; ok {
+		t.Error("the outside note goes once the tab moved")
 	}
-	if err := d.scanner.scan(j); err != nil {
+	if err := d.scanner.scanThread(j, tab); err != nil {
 		t.Fatal(err)
 	}
-	if off, _ := st.GetKV(scanOffsetKey(jobKey(j))); off != strconv.Itoa(len(body)) {
+	if off, _ := st.GetKV(scanOffsetKey(threadKey(j, tab))); off != strconv.Itoa(len(body)) {
 		t.Fatalf("offset after rescanning the new file: %q (file is %d bytes)", off, len(body))
 	}
 	for _, u := range []string{"https://example.com/first", "https://example.com/moved"} {
@@ -1284,8 +1318,7 @@ func TestFollowSession(t *testing.T) {
 		}
 	}
 	// the same path again changes nothing
-	rev = j.Rev
-	if err := d.followSession(j, moved); err != nil || j.Rev != rev {
-		t.Fatalf("second follow: %v, rev %d → %d", err, rev, j.Rev)
+	if err := d.followThreadSession(j, tab, moved); err != nil || tab.PiSession != moved {
+		t.Fatalf("second follow: %v, %+v", err, tab)
 	}
 }

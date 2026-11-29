@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -169,40 +168,21 @@ func (s *Service) Submit(j *store.Job) error {
 	if err != nil {
 		return err
 	}
-	sess := FreshSessionName(j)
-	if err := s.clearStaleSession(sess); err != nil {
-		return Refuse("%v", err)
+	t, err := s.addThread(j, "", j.DisplayName(), nil, piBin)
+	if err != nil {
+		return err
 	}
-	jobDir := s.Cfg.FreshJobDir(j)
-	if err := os.MkdirAll(jobDir, 0o755); err != nil {
-		return fmt.Errorf("mkdir %s: %w", jobDir, err)
-	}
-	sessionFile := filepath.Join(jobDir, "session.jsonl")
-	if _, err := os.Stat(sessionFile); err == nil {
-		// a killed run's transcript: keep it, under a dated name
-		_ = os.Rename(sessionFile, filepath.Join(jobDir, fmt.Sprintf("session-%d.jsonl", time.Now().Unix())))
-	}
-	_ = os.Remove(filepath.Join(jobDir, "prompt.md")) // earlier builds passed a spec this way
-	_ = os.Remove(filepath.Join(jobDir, "status.json"))
-	cmd := s.Cfg.LaunchCommand(j, piBin, jobDir, sessionFile)
-	if err := s.Tmux.NewSession(sess, j.Dir, j.Slug, j.Slug, cmd); err != nil {
-		_ = s.Tmux.KillSession(sess) // a half-made session must not linger
-		return Refuse("%v", err)
-	}
-	// a fresh transcript: forget the old scan offset and pending PR calls
-	_ = s.Store.DeleteKV(scanOffsetKey(jobKey(j)))
-	_ = s.Store.DeleteKV(scanPendingKey(jobKey(j)))
 	_, err = s.Store.UpdateJobFields(j.ID, j.Rev, map[string]any{
-		"tmux": sess, "pi_session": sessionFile, "started_at": time.Now().Unix(),
-		"state": "ready", "outcome": "", "finished_at": int64(0), "thread_name": "", "own_attention_at": int64(0),
+		"started_at": time.Now().Unix(), "state": "ready", "outcome": "", "finished_at": int64(0),
 	})
 	if err != nil {
-		return fmt.Errorf("session %s is up but the state write failed: %w", sess, mapStoreErr(err))
+		return fmt.Errorf("session %s is up but the state write failed: %w", ThreadSessionName(j, t), mapStoreErr(err))
 	}
 	return nil
 }
 
-// Reactivate relaunches pi on a done job's existing session file.
+// Reactivate brings a done job's tabs back: those open at DONE, each pi
+// resumed on its session file (the tab closed last when DONE recorded none).
 func (s *Service) Reactivate(j *store.Job) error {
 	if j.Archived() {
 		return Refuse("job %s is archived — unarchive it first", j.ArchivedName)
@@ -210,51 +190,32 @@ func (s *Service) Reactivate(j *store.Job) error {
 	if j.State != "done" {
 		return Refuse("job %s is not done (%s)", j.Slug, stage(j))
 	}
-	fields, err := s.relaunch(j)
-	if err != nil {
+	tabs := s.doneTabs(j)
+	if len(tabs) == 0 {
+		if last := s.lastClosed(j); last != nil {
+			tabs = []*store.Thread{last}
+		}
+	}
+	if len(tabs) == 0 {
+		return Refuse("job %s has no tab to bring back", j.Slug)
+	}
+	if err := s.reopen(j, tabs[0]); err != nil {
 		return err
 	}
-	if _, err := s.Store.UpdateJobFields(j.ID, j.Rev, fields); err != nil {
-		return fmt.Errorf("session %s is up but the state write failed: %w", fields["tmux"], mapStoreErr(err))
+	for _, t := range tabs[1:] {
+		if err := s.reopen(j, t); err != nil {
+			log.Printf("reactivate %s: tab %q not reopened: %v", j.Slug, t.Name, err)
+		}
+	}
+	_ = s.Store.DeleteKV(doneTabsKey(j))
+	if _, err := s.Store.UpdateJobFields(j.ID, j.Rev, map[string]any{"state": "working", "outcome": "", "finished_at": int64(0)}); err != nil {
+		return fmt.Errorf("tab %q is up but the state write failed: %w", tabs[0].Name, mapStoreErr(err))
 	}
 	// WORKING reads in arrival order; a reactivated job arrives last
 	if _, err := s.Store.AppendToColumn("working", j.ID); err != nil {
 		log.Printf("reactivate %s: board order: %v", j.Slug, err)
 	}
-	s.reopenDoneTabs(j)
 	return nil
-}
-
-// relaunch opens a fresh tmux session with pi resumed on the job's session
-// file and hands back the fields the state write needs: the job is working
-// in that session from now.
-func (s *Service) relaunch(j *store.Job) (map[string]any, error) {
-	if j.Dir == "" || !util.IsDir(j.Dir) {
-		return nil, Refuse("dir %q is gone", j.Dir)
-	}
-	piBin, err := s.resolveTools()
-	if err != nil {
-		return nil, err
-	}
-	sess := FreshSessionName(j)
-	if err := s.clearStaleSession(sess); err != nil {
-		return nil, Refuse("%v", err)
-	}
-	jobDir := s.Cfg.OwnDir(j)
-	if err := os.MkdirAll(jobDir, 0o755); err != nil {
-		return nil, fmt.Errorf("mkdir %s: %w", jobDir, err)
-	}
-	_ = os.Remove(filepath.Join(jobDir, "status.json"))
-	sessionFile := resumeFile(j, jobDir)
-	cmd := s.Cfg.LaunchCommand(j, piBin, jobDir, sessionFile)
-	if err := s.Tmux.NewSession(sess, j.Dir, j.Slug, j.Slug, cmd); err != nil {
-		_ = s.Tmux.KillSession(sess) // a half-made session must not linger
-		return nil, Refuse("%v", err)
-	}
-	return map[string]any{
-		"tmux": sess, "pi_session": sessionFile, "started_at": time.Now().Unix(),
-		"state": "working", "outcome": "", "finished_at": int64(0),
-	}, nil
 }
 
 func (s *Service) Watch(j *store.Job, t *store.Thread) error {
@@ -266,14 +227,9 @@ func (s *Service) Review(j *store.Job, t *store.Thread) error {
 }
 
 func (s *Service) ask(j *store.Job, t *store.Thread, prompt string) error {
-	sess := SessionName(j)
-	who := "job " + j.Slug
-	if t != nil {
-		sess = ThreadSessionName(j, t)
-		who = "thread " + strconv.Quote(t.Name)
-	}
+	sess := ThreadSessionName(j, t)
 	if !s.Tmux.Available() || !s.Tmux.HasSession(sess) || s.Tmux.PaneDead(sess) {
-		return Refuse("%s has no live pane", who)
+		return Refuse("thread %q has no live pane", t.Name)
 	}
 	if err := s.Tmux.Paste(sess, prompt); err != nil {
 		return Refuse("%v", err)
@@ -292,9 +248,8 @@ func (s *Service) forkedTabs(j *store.Job, open bool) ([]*store.Thread, error) {
 }
 
 func (s *Service) copyTabs(j, fork *store.Job, tabs []*store.Thread, piBin string) error {
-	ids := []int64{0}
-	copies := map[int64]int64{0: 0}
-	var closed []int64
+	ids := make([]int64, 0, len(tabs))
+	copies := map[int64]int64{}
 	for _, t := range tabs {
 		c, err := s.addThread(fork, t.PiSession, t.Name, pi.ForkSession, piBin)
 		if err != nil {
@@ -302,9 +257,8 @@ func (s *Service) copyTabs(j, fork *store.Job, tabs []*store.Thread, piBin strin
 		}
 		ids = append(ids, t.ID)
 		copies[t.ID] = c.ID
-		closed = append(closed, c.ID)
 	}
-	order := []int64{}
+	order := make([]int64, 0, len(ids))
 	for _, id := range s.TabOrder(j, ids) {
 		order = append(order, copies[id])
 	}
@@ -312,83 +266,32 @@ func (s *Service) copyTabs(j, fork *store.Job, tabs []*store.Thread, piBin strin
 		return err
 	}
 	if piBin == "" {
-		return s.setDoneTabs(fork, closed)
+		return s.setDoneTabs(fork, order)
 	}
 	return nil
-}
-
-func resumeFile(j *store.Job, jobDir string) string {
-	if fi, err := os.Stat(j.PiSession); j.PiSession != "" && err == nil && fi.Mode().IsRegular() {
-		return j.PiSession
-	}
-	return filepath.Join(jobDir, "session.jsonl")
 }
 
 func (s *Service) Retry(j *store.Job) error {
 	if j.Archived() || j.State != "blocked" {
 		return Refuse("job %s is not blocked (%s)", j.Slug, stage(j))
 	}
-	sess := SessionName(j)
-	live := s.Tmux.HasSession(sess) && !s.Tmux.PaneDead(sess)
-	conv, err := pi.ReadConversation(j.PiSession)
+	threads, err := s.OpenThreads(j)
 	if err != nil {
 		return err
 	}
-	switch PlanRetry(j, live, s.Cfg.ReadStatus(j), conv) {
-	case RetryContinue:
-		if err := s.Tmux.SendLine(sess, "continue"); err != nil {
-			return Refuse("%v", err)
+	retried := 0
+	for _, t := range threads {
+		err := s.RetryThread(j, t)
+		if IsRefusal(err) {
+			continue
 		}
-		return nil
-	case RetryRestart:
-		return s.restart(j, false)
-	case RetryResume:
-		return s.restart(j, true)
-	}
-	return Refuse("job %s has nothing to retry: its pi is up and its last turn did not fail", j.Slug)
-}
-
-func (s *Service) restart(j *store.Job, resume bool) error {
-	if j.Dir == "" || !util.IsDir(j.Dir) {
-		return Refuse("dir %q is gone", j.Dir)
-	}
-	piBin, err := s.resolveTools()
-	if err != nil {
-		return err
-	}
-	if err := s.killIfPresent(j); err != nil {
-		return err
-	}
-	sess := FreshSessionName(j)
-	if err := s.clearStaleSession(sess); err != nil {
-		return Refuse("%v", err)
-	}
-	jobDir := s.Cfg.OwnDir(j)
-	if err := os.MkdirAll(jobDir, 0o755); err != nil {
-		return fmt.Errorf("mkdir %s: %w", jobDir, err)
-	}
-	_ = os.Remove(filepath.Join(jobDir, "status.json"))
-	sessionFile := resumeFile(j, jobDir)
-	var prompt []string
-	if resume {
-		prompt = []string{"continue"}
-	}
-	cmd := s.Cfg.LaunchCommand(j, piBin, jobDir, sessionFile, prompt...)
-	if err := s.Tmux.NewSession(sess, j.Dir, j.Slug, j.Slug, cmd); err != nil {
-		_ = s.Tmux.KillSession(sess)
-		return Refuse("%v", err)
-	}
-	fields := map[string]any{"tmux": sess, "pi_session": sessionFile, "started_at": time.Now().Unix()}
-	if resume {
-		fields["state"], fields["attention_at"], fields["own_attention_at"] = "working", int64(0), int64(0)
-	}
-	if _, err := s.Store.UpdateJobFields(j.ID, j.Rev, fields); err != nil {
-		return fmt.Errorf("session %s is up but the state write failed: %w", sess, mapStoreErr(err))
-	}
-	if resume {
-		if _, err := s.Store.AppendToColumn("working", j.ID); err != nil {
-			log.Printf("retry %s: board order: %v", j.Slug, err)
+		if err != nil {
+			return err
 		}
+		retried++
+	}
+	if retried == 0 {
+		return Refuse("job %s has nothing to retry: no tab's pi exited or failed its last turn", j.Slug)
 	}
 	return nil
 }
@@ -423,9 +326,6 @@ func (s *Service) Done(j *store.Job) error {
 	if j.State == "" || j.State == "done" {
 		return Refuse("job %s is %s", j.Slug, stage(j))
 	}
-	if err := s.killIfPresent(j); err != nil {
-		return err
-	}
 	if err := s.recordDoneTabs(j); err != nil {
 		return err
 	}
@@ -433,7 +333,7 @@ func (s *Service) Done(j *store.Job) error {
 		return err
 	}
 	_, err := s.Store.UpdateJobFields(j.ID, j.Rev, map[string]any{
-		"state": "done", "attention_at": int64(0), "own_attention_at": int64(0), "outcome": "accepted", "finished_at": time.Now().Unix(),
+		"state": "done", "attention_at": int64(0), "outcome": "accepted", "finished_at": time.Now().Unix(),
 		"lane_id": int64(0),
 	})
 	if err != nil {
@@ -456,14 +356,11 @@ func (s *Service) Kill(j *store.Job) error {
 	if j.State == "" {
 		return Refuse("job %s is not started", j.Slug)
 	}
-	if err := s.killIfPresent(j); err != nil {
-		return err
-	}
 	if err := s.dropThreads(j); err != nil {
 		return err
 	}
 	_, err := s.Store.UpdateJobFields(j.ID, j.Rev, map[string]any{
-		"state": "", "attention_at": int64(0), "own_attention_at": int64(0), "tmux": "", "started_at": int64(0), "finished_at": int64(0), "outcome": "",
+		"state": "", "attention_at": int64(0), "started_at": int64(0), "finished_at": int64(0), "outcome": "",
 	})
 	return mapStoreErr(err)
 }
@@ -477,16 +374,6 @@ func (s *Service) clearStaleSession(sess string) error {
 	}
 	log.Printf("%s: killing stale tmux session", sess)
 	return s.Tmux.KillSession(sess)
-}
-
-func (s *Service) killIfPresent(j *store.Job) error {
-	sess := SessionName(j)
-	if s.Tmux.Available() && s.Tmux.HasSession(sess) {
-		if err := s.Tmux.KillSession(sess); err != nil {
-			return Refuse("%v", err)
-		}
-	}
-	return nil
 }
 
 const archiveAfter = 24 * 60 * 60
@@ -516,12 +403,8 @@ func (s *Service) Archive(j *store.Job) error {
 	if j.State != "done" {
 		return Refuse("job %s is not done (%s)", j.Slug, stage(j))
 	}
-	sess := SessionName(j)
-	if s.Tmux.Available() && s.Tmux.HasSession(sess) {
-		if !s.Tmux.PaneDead(sess) {
-			return Refuse("job %s still has a live tmux session", j.Slug)
-		}
-		_ = s.Tmux.KillSession(sess)
+	if s.liveTab(j) {
+		return Refuse("job %s still has a live tmux session", j.Slug)
 	}
 	_, err := s.Store.ArchiveJob(j.ID)
 	return err
@@ -546,14 +429,14 @@ func (s *Service) Delete(j *store.Job) error {
 	if !j.Archived() {
 		return Refuse("job %s is not archived", j.Slug)
 	}
-	sess := SessionName(j)
-	if s.Tmux.Available() && s.Tmux.HasSession(sess) && !s.Tmux.PaneDead(sess) {
+	if s.liveTab(j) {
 		return Refuse("job %s still has a live tmux session", j.ArchivedName)
 	}
+	dirs := s.jobRoots(j)
 	if err := s.Store.DeleteJob(j.ID); err != nil {
 		return err
 	}
-	for _, d := range []string{s.Cfg.JobDir(j), s.Cfg.FreshJobDir(j)} {
+	for _, d := range dirs {
 		// only ever below <home>/jobs/, and never the jobs dir itself
 		if j.ID != 0 && strings.HasPrefix(d, s.Cfg.JobsDir()+string(filepath.Separator)) {
 			_ = os.RemoveAll(d)
@@ -598,20 +481,7 @@ func (s *Service) Rename(j *store.Job, to, name string) (string, error) {
 	}
 	fields["slug"] = to
 	renamed := &store.Job{ID: j.ID, Slug: to}
-	oldSess, newSess := SessionName(j), FreshSessionName(renamed)
-	sessionExists := j.Tmux != "" && s.Tmux.Available() && s.Tmux.HasSession(oldSess)
-	if sessionExists {
-		if err := s.Tmux.RenameSession(oldSess, newSess, to); err != nil {
-			return "", Refuse("%v", err)
-		}
-	}
-	if j.Tmux != "" {
-		fields["tmux"] = newSess
-	}
 	if _, err := s.Store.UpdateJobFields(j.ID, j.Rev, fields); err != nil {
-		if sessionExists {
-			_ = s.Tmux.RenameSession(newSess, oldSess, j.Slug)
-		}
 		if errors.Is(err, store.ErrSlugTaken) {
 			return "", Refuse("slug %q is taken", to)
 		}
@@ -625,12 +495,12 @@ func (s *Service) Rename(j *store.Job, to, name string) (string, error) {
 
 // SetColor sets or clears ("") the card colour.
 // Fork copies j as a new job — slug to, name name, the same dir, model,
-// colour, spec, notes and links, and a copy of its conversation when it has
-// one — and places it in j's column right after it. A not-started draft's
-// fork is a draft; a done job's fork is done (reactivate it to carry on from
-// where the original stood); an open job's fork (ready, working or blocked)
-// gets its own tmux session and pi, resumed on the copied conversation, and
-// keeps the original's stored state until its own pi reports.
+// colour, spec, notes and links, and a copy of every open tab, names and
+// order kept — and places it in j's column right after it. A not-started
+// draft's fork is a draft; a done job's fork is done, with copies of the tabs
+// DONE recorded for its own reactivate; an open job's fork (ready, working or
+// blocked) gets a tmux session and pi for each tab, resumed on its copied
+// conversation, and keeps the original's stored state until its pis report.
 func (s *Service) Fork(j *store.Job, to, name string) (*store.Job, error) {
 	to = strings.TrimSpace(to)
 	if !ValidSlug(to) {
@@ -671,15 +541,11 @@ func (s *Service) Fork(j *store.Job, to, name string) (*store.Job, error) {
 	jobDir := s.Cfg.FreshJobDir(fork)
 	_, statErr := os.Stat(jobDir)
 	ownDir := os.IsNotExist(statErr)
-	sess := ""
 	undo := func(err error) (*store.Job, error) {
-		if sess != "" {
-			_ = s.Tmux.KillSession(sess)
-		}
+		_ = s.dropThreads(fork)
 		if ownDir {
 			_ = os.RemoveAll(jobDir)
 		}
-		_ = s.Store.DeleteKV(scanOffsetKey(jobKey(fork)))
 		if derr := s.Store.DeleteJob(fork.ID); derr != nil {
 			log.Printf("fork %s → %s: %v; and the half-made job could not be removed: %v", j.Slug, to, err, derr)
 		}
@@ -688,49 +554,15 @@ func (s *Service) Fork(j *store.Job, to, name string) (*store.Job, error) {
 	if _, err := s.Store.CopyLinks(j.ID, fork.ID); err != nil {
 		return undo(err)
 	}
+	// the copied conversations' links came along above (as the original
+	// has them now, removals included): each tab's scanner starts at the end
+	// of its copy rather than reading it again
+	if err := s.copyTabs(j, fork, tabs, piBin); err != nil {
+		return undo(err)
+	}
 	fields := map[string]any{}
-	if j.ThreadName != "" {
-		fork.ThreadName = j.ThreadName
-		fields["thread_name"] = j.ThreadName
-	}
-	sessionFile := ""
-	if j.PiSession != "" {
-		if fi, err := os.Stat(j.PiSession); err == nil && fi.Mode().IsRegular() {
-			if err := os.MkdirAll(jobDir, 0o755); err != nil {
-				return undo(fmt.Errorf("mkdir %s: %w", jobDir, err))
-			}
-			sessionFile = filepath.Join(jobDir, "session.jsonl")
-			if err := pi.ForkSession(j.PiSession, sessionFile, time.Now()); err != nil {
-				return undo(err)
-			}
-			// the copied transcript's links came along above (as the original
-			// has them now, removals included): the fork's scanner starts at
-			// its end rather than reading it again
-			if fi, err := os.Stat(sessionFile); err == nil {
-				_ = s.Store.SetKV(scanOffsetKey(jobKey(fork)), strconv.FormatInt(fi.Size(), 10))
-			}
-			fields["pi_session"] = sessionFile
-		}
-	}
 	switch {
 	case launch:
-		sess = FreshSessionName(fork)
-		if err := s.clearStaleSession(sess); err != nil {
-			sess = ""
-			return undo(Refuse("%v", err))
-		}
-		if err := os.MkdirAll(jobDir, 0o755); err != nil {
-			return undo(fmt.Errorf("mkdir %s: %w", jobDir, err))
-		}
-		if sessionFile == "" {
-			sessionFile = filepath.Join(jobDir, "session.jsonl")
-		}
-		cmd := s.Cfg.LaunchCommand(fork, piBin, jobDir, sessionFile)
-		if err := s.Tmux.NewSession(sess, fork.Dir, fork.Slug, fork.Slug, cmd); err != nil {
-			return undo(Refuse("%v", err))
-		}
-		fields["tmux"] = sess
-		fields["pi_session"] = sessionFile
 		fields["started_at"] = time.Now().Unix()
 		fields["state"] = j.State
 	case j.State == "done":
@@ -743,10 +575,6 @@ func (s *Service) Fork(j *store.Job, to, name string) (*store.Job, error) {
 		if _, err := s.Store.UpdateJobFields(fork.ID, fork.Rev, fields); err != nil {
 			return undo(mapStoreErr(err))
 		}
-	}
-	if err := s.copyTabs(j, fork, tabs, piBin); err != nil {
-		_ = s.dropThreads(fork)
-		return undo(err)
 	}
 	if err := s.placeAfter(BoardColumn(j), j.ID, fork.ID); err != nil {
 		// the fork exists and is in the right column; only its place in it is lost
@@ -789,24 +617,17 @@ func (s *Service) placeAfter(column string, srcID, newID int64) error {
 }
 
 // MarkSeen takes the attention ring off j and off the tab the operator is
-// looking at (t; nil = the first tab). A ring that is not there is left
-// untouched.
+// looking at. A ring that is not there is left untouched.
 func (s *Service) MarkSeen(j *store.Job, t *store.Thread) error {
 	if j.AttentionAt != 0 {
 		if err := s.Store.SetAttention(j.ID, 0); err != nil {
 			return err
 		}
 	}
-	if t != nil {
-		if t.AttentionAt == 0 {
-			return nil
-		}
-		return s.Store.UpdateThreadFields(t.ID, map[string]any{"attention_at": int64(0)})
-	}
-	if j.OwnAttentionAt == 0 {
+	if t == nil || t.AttentionAt == 0 {
 		return nil
 	}
-	return s.Store.SetOwnAttention(j.ID, 0)
+	return s.Store.UpdateThreadFields(t.ID, map[string]any{"attention_at": int64(0)})
 }
 
 func (s *Service) SetColor(j *store.Job, color string) error {

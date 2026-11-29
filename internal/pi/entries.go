@@ -49,7 +49,7 @@ type Entry struct {
 const PeersType = "driver-peers"
 
 // Carried names one peer message a PeersType custom message carried: the
-// thread it came from (0 = the job's own pi) and its entry id there.
+// thread it came from and its entry id there.
 type Carried struct {
 	Thread int64  `json:"thread"`
 	Entry  string `json:"entry"`

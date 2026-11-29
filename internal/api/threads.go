@@ -12,8 +12,7 @@ import (
 	"driver/internal/store"
 )
 
-// webThread is one tab of a job: its own pi (id 0, named as the job is)
-// or a thread's (docs/API.md "Threads").
+// webThread is one tab of a job (docs/API.md "Threads").
 type webThread struct {
 	ID        int64        `json:"id"`
 	Name      string       `json:"name"`
@@ -24,16 +23,15 @@ type webThread struct {
 	Attention bool         `json:"attention,omitempty"`
 }
 
-// threadsOf is the job's tabs — its own pi (own, as observed) first, then
-// every open thread as the daemon reads it — and the observations behind
-// them, for Combine.
-func (a *API) threadsOf(j *store.Job, own webThread, ownObs jobs.Observation, now int64) ([]webThread, []jobs.Observation, error) {
-	tabs, all := []webThread{own}, []jobs.Observation{ownObs}
+// threadsOf is the job's open tabs in their order, as the daemon reads
+// them, and the observations behind them, for Observe.
+func (a *API) threadsOf(j *store.Job, snap jobs.Liveness, now int64) ([]webThread, []jobs.Observation, error) {
 	threads, err := a.Svc.OpenThreads(j)
 	if err != nil {
 		return nil, nil, err
 	}
-	snap := a.Svc.Tmux.Snapshot()
+	tabs := make([]webThread, 0, len(threads))
+	obsOf := make(map[int64]jobs.Observation, len(threads))
 	for _, t := range threads {
 		live := snap.Live(jobs.ThreadSessionName(j, t))
 		status := a.Svc.Cfg.ReadThreadStatus(j, t)
@@ -47,9 +45,15 @@ func (a *API) threadsOf(j *store.Job, own webThread, ownObs jobs.Observation, no
 				}
 			}
 		}
-		tabs, all = append(tabs, wt), append(all, obs)
+		tabs = append(tabs, wt)
+		obsOf[t.ID] = obs
 	}
-	return a.orderTabs(j, tabs), all, nil
+	tabs = a.orderTabs(j, tabs)
+	all := make([]jobs.Observation, len(tabs))
+	for i, t := range tabs {
+		all[i] = obsOf[t.ID]
+	}
+	return tabs, all, nil
 }
 
 func (a *API) orderTabs(j *store.Job, tabs []webThread) []webThread {
@@ -70,17 +74,28 @@ func threadKey(j *store.Job, t *store.Thread) string {
 	return strconv.FormatInt(j.ID, 10) + "/t" + strconv.FormatInt(t.ID, 10)
 }
 
-// threadParam reads ?thread=<id> (0 or absent: the job's own pi).
+// threadParam reads ?thread=<id> (0 or absent: the tab the job shows).
 func (a *API) threadParam(j *store.Job, r *http.Request) (*store.Thread, error) {
 	raw := strings.TrimSpace(r.URL.Query().Get("thread"))
-	if raw == "" || raw == "0" {
-		return nil, nil
+	if raw == "" {
+		raw = "0"
 	}
 	id, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || id <= 0 {
+	if err != nil || id < 0 {
 		return nil, errors.New("thread must be a thread id")
 	}
-	return a.Svc.LookupThread(j, id)
+	return a.tab(j, id)
+}
+
+func (a *API) tab(j *store.Job, id int64) (*store.Thread, error) {
+	if id != 0 {
+		return a.Svc.LookupThread(j, id)
+	}
+	t, err := a.Svc.DefaultTab(j)
+	if isNotFound(err) {
+		return nil, jobs.Refuse("job %s has no tab", j.Slug)
+	}
+	return t, err
 }
 
 // jobThread is POST /api/job/thread: {"slug", "op": open | close | stop |
@@ -133,15 +148,12 @@ func (a *API) jobThread(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
-	var t *store.Thread
-	name := jobs.OwnName(j)
-	if req.ID != 0 {
-		if t, err = a.Svc.LookupThread(j, req.ID); err != nil {
-			writeThreadFailure(w, err)
-			return
-		}
-		name = t.Name
+	t, err := a.tab(j, req.ID)
+	if err != nil {
+		writeThreadFailure(w, err)
+		return
 	}
+	name := t.Name
 	switch req.Op {
 	case "close":
 		err = a.Svc.CloseThread(j, t)
@@ -178,12 +190,10 @@ func (a *API) tabAction(name string, f func(*store.Job, *store.Thread) error) ht
 			writeFailure(w, name, err)
 			return
 		}
-		var t *store.Thread
-		if req.Thread != 0 {
-			if t, err = a.Svc.LookupThread(j, req.Thread); err != nil {
-				writeThreadFailure(w, err)
-				return
-			}
+		t, err := a.tab(j, req.Thread)
+		if err != nil {
+			writeThreadFailure(w, err)
+			return
 		}
 		if err := f(j, t); err != nil {
 			log.Printf("%s %s (tab %d): refused: %v", name, j.Slug, req.Thread, err)

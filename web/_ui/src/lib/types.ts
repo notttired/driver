@@ -70,12 +70,12 @@ export interface WebJob {
   retryable?: boolean;
   /** the lane (a column of your own) the board shows it in; absent = the column its state names */
   lane?: number;
-  /** the job's tabs, in the order you put them: until you move one, its own pi (id 0, named as the job) first, then every open thread */
+  /** the job's open tabs, in the order you put them: until you move one, in the order they were opened, the first named as the job */
   threads?: WebThread[];
 }
 
 /** One tab of an open job: a pi of its own, with its state as the daemon
- *  reads it. id 0 is the job's own pi; the rest are threads. */
+ *  reads it. */
 export interface WebThread {
   id: number;
   name: string;

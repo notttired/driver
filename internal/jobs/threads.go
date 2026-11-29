@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -16,19 +17,100 @@ import (
 	"driver/internal/util"
 )
 
-// ThreadSessionName is the tmux session a thread runs in: the job's with
-// -t<thread id> appended.
+// ThreadSessionName is the tmux session a tab runs in: the one recorded,
+// else the fresh name.
 func ThreadSessionName(j *store.Job, t *store.Thread) string {
+	if t.Tmux != "" {
+		return t.Tmux
+	}
+	return freshThreadSession(j, t)
+}
+
+func freshThreadSession(j *store.Job, t *store.Thread) string {
 	return fmt.Sprintf("%s-t%d", FreshSessionName(j), t.ID)
 }
 
-// ThreadDir is where a thread's session.jsonl / status.json live: the
+// ThreadDir is where a tab's session.jsonl / status.json live: the
 // directory of its recorded session file, else <job dir>/t<id>.
 func (c Config) ThreadDir(j *store.Job, t *store.Thread) string {
 	if t.PiSession != "" {
 		return filepath.Dir(t.PiSession)
 	}
-	return filepath.Join(c.JobDir(j), fmt.Sprintf("t%d", t.ID))
+	return filepath.Join(c.FreshJobDir(j), fmt.Sprintf("t%d", t.ID))
+}
+
+func (s *Service) jobRoots(j *store.Job) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(d string) {
+		if !seen[d] {
+			seen[d] = true
+			out = append(out, d)
+		}
+	}
+	if threads, err := s.Store.ListThreads(j.ID); err == nil {
+		for _, t := range threads {
+			if t.PiSession != "" {
+				add(rootOf(filepath.Dir(t.PiSession)))
+			}
+		}
+	}
+	add(s.Cfg.FreshJobDir(j))
+	return out
+}
+
+func (s *Service) FirstTab(j *store.Job) (*store.Thread, error) {
+	threads, err := s.OpenThreads(j)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]int64, len(threads))
+	for i, t := range threads {
+		ids[i] = t.ID
+	}
+	for _, id := range s.TabOrder(j, ids) {
+		for _, t := range threads {
+			if t.ID == id {
+				return t, nil
+			}
+		}
+	}
+	return nil, store.ErrNotFound
+}
+
+func (s *Service) DefaultTab(j *store.Job) (*store.Thread, error) {
+	if t, err := s.FirstTab(j); err == nil || !errors.Is(err, store.ErrNotFound) {
+		return t, err
+	}
+	if done := s.doneTabs(j); len(done) > 0 {
+		ids := make([]int64, len(done))
+		for i, t := range done {
+			ids[i] = t.ID
+		}
+		first := s.TabOrder(j, ids)[0]
+		for _, t := range done {
+			if t.ID == first {
+				return t, nil
+			}
+		}
+	}
+	if t := s.lastClosed(j); t != nil {
+		return t, nil
+	}
+	return nil, store.ErrNotFound
+}
+
+func (s *Service) liveTab(j *store.Job) bool {
+	threads, err := s.OpenThreads(j)
+	if err != nil || !s.Tmux.Available() {
+		return false
+	}
+	for _, t := range threads {
+		if sess := ThreadSessionName(j, t); s.Tmux.HasSession(sess) && !s.Tmux.PaneDead(sess) {
+			return true
+		}
+	}
+	return false
 }
 
 // MaxThreadNameLen bounds a thread's name (in runes): a tab.
@@ -75,7 +157,7 @@ func (s *Service) OpenThreads(j *store.Job) ([]*store.Thread, error) {
 }
 
 // OpenThread adds a thread to an open job: a copy of the conversation of
-// thread `from` (0 = the job's own) up to its finished work — a turn still
+// thread `from` (0 = the first tab) up to its finished work — a turn still
 // under way stays behind (pi.ForkSessionFinished) — with its own pi resumed
 // on it in a tmux session of its own. The thread keeps the job's column
 // until its pi reports.
@@ -97,23 +179,25 @@ func (s *Service) OpenThread(j *store.Job, from int64, name string) (*store.Thre
 	if err != nil {
 		return nil, err
 	}
-	src := resumeFile(j, s.Cfg.OwnDir(j))
-	if from != 0 {
-		ft, err := s.LookupThread(j, from)
-		if err != nil {
-			return nil, err
-		}
-		src = ft.PiSession
+	var ft *store.Thread
+	if from == 0 {
+		ft, err = s.FirstTab(j)
+	} else {
+		ft, err = s.LookupThread(j, from)
 	}
-	return s.addThread(j, src, name, pi.ForkSessionFinished, piBin)
+	if err != nil {
+		return nil, err
+	}
+	return s.addThread(j, ft.PiSession, name, pi.ForkSessionFinished, piBin)
 }
 
 func (s *Service) addThread(j *store.Job, src, name string, copySession func(src, dst string, now time.Time) error, piBin string) (*store.Thread, error) {
+	root := s.jobRoots(j)[0]
 	t := &store.Thread{JobID: j.ID, Name: name}
 	if _, err := s.Store.CreateThread(t); err != nil {
 		return nil, err
 	}
-	tdir := s.Cfg.ThreadDir(j, t)
+	tdir := filepath.Join(root, fmt.Sprintf("t%d", t.ID))
 	sess := ""
 	undo := func(err error) (*store.Thread, error) {
 		if sess != "" {
@@ -168,14 +252,20 @@ func (s *Service) addThread(j *store.Job, src, name string, copySession func(src
 // CloseThread ends a thread's pi (its tmux session is killed); the thread
 // and its conversation stay with the job.
 func (s *Service) CloseThread(j *store.Job, t *store.Thread) error {
-	if t == nil {
-		return s.CloseOwnThread(j)
-	}
 	if cur, err := s.Store.GetThread(t.ID); err != nil {
 		return err
 	} else if cur.Closed() {
 		return Refuse("thread %q is already closed", t.Name)
 	}
+	if open, err := s.OpenThreads(j); err != nil {
+		return err
+	} else if len(open) == 1 {
+		return Refuse("job %s has one tab left — it stays", j.Slug)
+	}
+	return s.closeTab(j, t)
+}
+
+func (s *Service) closeTab(j *store.Job, t *store.Thread) error {
 	if err := s.Tmux.KillSession(ThreadSessionName(j, t)); err != nil {
 		return Refuse("%v", err)
 	}
@@ -207,9 +297,20 @@ func (s *Service) RestoreThread(j *store.Job) (*store.Thread, error) {
 	if j.State == "" || j.State == "done" {
 		return nil, Refuse("job %s is not open (%s) — a thread joins a running job", j.Slug, stage(j))
 	}
+	last := s.lastClosed(j)
+	if last == nil {
+		return nil, Refuse("job %s has no closed tab to bring back", j.Slug)
+	}
+	if err := s.reopen(j, last); err != nil {
+		return nil, err
+	}
+	return s.Store.GetThread(last.ID)
+}
+
+func (s *Service) lastClosed(j *store.Job) *store.Thread {
 	all, err := s.Store.ListThreads(j.ID)
 	if err != nil {
-		return nil, err
+		return nil
 	}
 	var last *store.Thread
 	for _, t := range all {
@@ -220,13 +321,7 @@ func (s *Service) RestoreThread(j *store.Job) (*store.Thread, error) {
 			last = t
 		}
 	}
-	if last == nil {
-		return nil, Refuse("job %s has no closed tab to bring back", j.Slug)
-	}
-	if err := s.reopen(j, last); err != nil {
-		return nil, err
-	}
-	return s.Store.GetThread(last.ID)
+	return last
 }
 
 func (s *Service) reopen(j *store.Job, t *store.Thread) error {
@@ -277,28 +372,17 @@ func (s *Service) doneTabs(j *store.Job) []*store.Thread {
 	return out
 }
 
-func (s *Service) reopenDoneTabs(j *store.Job) {
-	for _, t := range s.doneTabs(j) {
-		if err := s.reopen(j, t); err != nil {
-			log.Printf("reactivate %s: tab %q not reopened: %v", j.Slug, t.Name, err)
-		}
-	}
-	_ = s.Store.DeleteKV(doneTabsKey(j))
-}
-
 func (s *Service) workingTabs(j *store.Job) ([]*store.Thread, error) {
 	threads, err := s.OpenThreads(j)
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now().Unix()
-	live := func(sess string) bool { return s.Tmux.HasSession(sess) && !s.Tmux.PaneDead(sess) }
 	var out []*store.Thread
-	if Observe(j, live(SessionName(j)), s.Cfg.ReadStatus(j), now).State == "working" {
-		out = append(out, nil)
-	}
 	for _, t := range threads {
-		if ObserveThread(j.State, t.StartedAt, live(ThreadSessionName(j, t)), s.Cfg.ReadThreadStatus(j, t), now).State == "working" {
+		sess := ThreadSessionName(j, t)
+		live := s.Tmux.HasSession(sess) && !s.Tmux.PaneDead(sess)
+		if ObserveThread(j.State, t.StartedAt, live, s.Cfg.ReadThreadStatus(j, t), now).State == "working" {
 			out = append(out, t)
 		}
 	}
@@ -314,7 +398,7 @@ func (s *Service) SetTabOrder(j *store.Job, ids []int64) error {
 	if err != nil {
 		return err
 	}
-	known := map[int64]bool{0: true}
+	known := map[int64]bool{}
 	for _, t := range all {
 		known[t.ID] = true
 	}
@@ -362,83 +446,11 @@ func (s *Service) placedTabs(j *store.Job, tabs []int64) []int64 {
 	return out
 }
 
-// CloseOwnThread closes the job's own pi — the first tab — and hands its
-// place to the next open thread: that thread's session file, tmux session
-// and start time become the job's (its files stay where they are; its name
-// becomes the tab's), its row goes, and the old own pi stays as a closed
-// thread, so what it said remains part of the job. The last tab cannot be
-// closed.
-func (s *Service) CloseOwnThread(j *store.Job) error {
-	if j.Archived() || j.State == "" || j.State == "done" {
-		return Refuse("job %s is not open (%s)", j.Slug, stage(j))
-	}
-	open, err := s.OpenThreads(j)
-	if err != nil {
-		return err
-	}
-	if len(open) == 0 {
-		return Refuse("job %s has one thread left — it stays", j.Slug)
-	}
-	next := open[0]
-	tabs := []int64{0}
-	for _, t := range open {
-		tabs = append(tabs, t.ID)
-	}
-	order := s.placedTabs(j, tabs)
-	if err := s.killIfPresent(j); err != nil {
-		return err
-	}
-	at, err := s.closeStamp(j)
-	if err != nil {
-		return err
-	}
-	old := &store.Thread{JobID: j.ID, Name: OwnName(j), PiSession: j.PiSession, Tmux: j.Tmux, StartedAt: j.StartedAt, ClosedAt: at}
-	if _, err := s.Store.CreateThread(old); err != nil {
-		return err
-	}
-	for i, id := range order {
-		switch id {
-		case 0:
-			order[i] = old.ID
-		case next.ID:
-			order[i] = 0
-		}
-	}
-	// the scanner's place in each session follows the session
-	s.moveScanKeys(jobKey(j), threadKey(j, old))
-	s.moveScanKeys(threadKey(j, next), jobKey(j))
-	if _, err := s.Store.UpdateJobFields(j.ID, j.Rev, map[string]any{
-		"pi_session": next.PiSession, "tmux": next.Tmux, "started_at": next.StartedAt, "thread_name": next.Name, "own_attention_at": next.AttentionAt,
-	}); err != nil {
-		return mapStoreErr(err)
-	}
-	if err := s.Store.DeleteThread(next.ID); err != nil {
-		return err
-	}
-	return s.SetTabOrder(j, order)
-}
-
-// moveScanKeys carries a session's scan offset and pending PR calls from
-// one scan key to another.
-func (s *Service) moveScanKeys(from, to string) {
-	for _, key := range []func(string) string{scanOffsetKey, scanPendingKey} {
-		if v, err := s.Store.GetKV(key(from)); err == nil {
-			_ = s.Store.SetKV(key(to), v)
-		} else {
-			_ = s.Store.DeleteKV(key(to))
-		}
-		_ = s.Store.DeleteKV(key(from))
-	}
-}
-
 // StopThread sends Escape to the thread's pane.
 func (s *Service) StopThread(j *store.Job, t *store.Thread) error {
-	sess, who := SessionName(j), "job "+j.Slug
-	if t != nil {
-		sess, who = ThreadSessionName(j, t), "thread "+strconv.Quote(t.Name)
-	}
-	if (t != nil && t.Closed()) || !s.Tmux.HasSession(sess) || s.Tmux.PaneDead(sess) {
-		return Refuse("%s has no live session", who)
+	sess := ThreadSessionName(j, t)
+	if t.Closed() || !s.Tmux.HasSession(sess) || s.Tmux.PaneDead(sess) {
+		return Refuse("thread %q has no live session", t.Name)
 	}
 	if err := s.Tmux.SendEscape(sess); err != nil {
 		return Refuse("%v", err)
@@ -448,9 +460,6 @@ func (s *Service) StopThread(j *store.Job, t *store.Thread) error {
 
 // RenameThread gives the thread a new name (its tab).
 func (s *Service) RenameThread(j *store.Job, t *store.Thread, name string) error {
-	if t == nil {
-		return s.RenameOwnThread(j, name)
-	}
 	name, err := CleanThreadName(name)
 	if err != nil {
 		return err
@@ -458,22 +467,8 @@ func (s *Service) RenameThread(j *store.Job, t *store.Thread, name string) error
 	return s.Store.UpdateThreadFields(t.ID, map[string]any{"name": name})
 }
 
-func (s *Service) RenameOwnThread(j *store.Job, name string) error {
-	name, err := CleanThreadName(name)
-	if err != nil {
-		return err
-	}
-	if _, err := s.Store.UpdateJobFields(j.ID, j.Rev, map[string]any{"thread_name": name}); err != nil {
-		return mapStoreErr(err)
-	}
-	return nil
-}
-
 // RetryThread is Retry for a thread whose pi gave up or died.
 func (s *Service) RetryThread(j *store.Job, t *store.Thread) error {
-	if t == nil {
-		return s.Retry(j)
-	}
 	if t.Closed() {
 		return Refuse("thread %q is closed", t.Name)
 	}
@@ -496,9 +491,29 @@ func (s *Service) RetryThread(j *store.Job, t *store.Thread) error {
 	case RetryRestart:
 		return s.restartThread(j, t, false)
 	case RetryResume:
-		return s.restartThread(j, t, true)
+		if err := s.restartThread(j, t, true); err != nil {
+			return err
+		}
+		return s.resumed(j)
 	}
 	return Refuse("thread %q has nothing to retry: its pi is up and its last turn did not fail", t.Name)
+}
+
+func (s *Service) resumed(j *store.Job) error {
+	cur, err := s.Store.GetJobByID(j.ID)
+	if err != nil {
+		return err
+	}
+	if cur.State != "blocked" {
+		return nil
+	}
+	if _, err := s.Store.UpdateJobFields(cur.ID, cur.Rev, map[string]any{"state": "working", "attention_at": int64(0)}); err != nil {
+		return mapStoreErr(err)
+	}
+	if _, err := s.Store.AppendToColumn("working", cur.ID); err != nil {
+		log.Printf("retry %s: board order: %v", cur.Slug, err)
+	}
+	return nil
 }
 
 func (s *Service) restartThread(j *store.Job, t *store.Thread, resume bool) error {
@@ -509,11 +524,14 @@ func (s *Service) restartThread(j *store.Job, t *store.Thread, resume bool) erro
 	if err != nil {
 		return err
 	}
-	sess := ThreadSessionName(j, t)
-	if s.Tmux.HasSession(sess) {
-		if err := s.Tmux.KillSession(sess); err != nil {
+	if old := ThreadSessionName(j, t); s.Tmux.HasSession(old) {
+		if err := s.Tmux.KillSession(old); err != nil {
 			return Refuse("%v", err)
 		}
+	}
+	sess := freshThreadSession(j, t)
+	if err := s.clearStaleSession(sess); err != nil {
+		return Refuse("%v", err)
 	}
 	tdir := s.Cfg.ThreadDir(j, t)
 	if err := os.MkdirAll(tdir, 0o755); err != nil {
@@ -543,7 +561,7 @@ func (s *Service) closeThreads(j *store.Job) error {
 		return err
 	}
 	for _, t := range threads {
-		if err := s.CloseThread(j, t); err != nil {
+		if err := s.closeTab(j, t); err != nil {
 			return err
 		}
 	}
@@ -579,7 +597,7 @@ func (s *Service) renameThreadSessions(old, renamed *store.Job) error {
 		return err
 	}
 	for _, t := range threads {
-		from, to := ThreadSessionName(old, t), ThreadSessionName(renamed, t)
+		from, to := ThreadSessionName(old, t), freshThreadSession(renamed, t)
 		if from == to || !s.Tmux.HasSession(from) {
 			continue
 		}
@@ -593,8 +611,7 @@ func (s *Service) renameThreadSessions(old, renamed *store.Job) error {
 	return nil
 }
 
-// LookupThreadDir resolves a DRIVER_JOB_DIR to its job and, when it is a
-// thread's dir, the thread (nil for the job's own pi).
+// LookupThreadDir resolves a DRIVER_JOB_DIR to its job and tab.
 func (s *Service) LookupThreadDir(dir string) (*store.Job, *store.Thread, error) {
 	all, err := s.Store.ListJobs()
 	if err != nil {
@@ -602,16 +619,6 @@ func (s *Service) LookupThreadDir(dir string) (*store.Job, *store.Thread, error)
 	}
 	dir = filepath.Clean(dir)
 	for _, j := range all {
-		if s.Cfg.OwnDir(j) == dir {
-			return j, nil, nil
-		}
-	}
-	for _, j := range all {
-		// a thread's dir is under the job's root — or is the root, for the
-		// job's first pi once another took its place
-		if root := s.Cfg.JobDir(j); dir != root && filepath.Dir(dir) != root {
-			continue
-		}
 		threads, err := s.Store.ListThreads(j.ID)
 		if err != nil {
 			return nil, nil, err

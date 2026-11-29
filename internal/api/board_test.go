@@ -59,9 +59,10 @@ func TestBoardRetryable(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if _, err := st.UpdateJobFields(j.ID, j.Rev, map[string]any{"state": state, "pi_session": session, "tmux": sess, "started_at": int64(1)}); err != nil {
+		if _, err := st.UpdateJobFields(j.ID, j.Rev, map[string]any{"state": state, "started_at": int64(1)}); err != nil {
 			t.Fatal(err)
 		}
+		st.CreateThread(&store.Thread{JobID: j.ID, Name: slug, PiSession: session, Tmux: sess, StartedAt: 1})
 	}
 	put("failed", "blocked", failed, true)
 	put("waiting", "blocked", answered, true)
@@ -127,6 +128,8 @@ func TestBoardTabRings(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.UpdateJobFields(j.ID, j.Rev, map[string]any{"state": "working", "started_at": int64(1)})
+	first := &store.Thread{JobID: j.ID, Name: "Multi", StartedAt: 1}
+	st.CreateThread(first)
 	ci := &store.Thread{JobID: j.ID, Name: "CI", StartedAt: 1}
 	st.CreateThread(ci)
 	docs := &store.Thread{JobID: j.ID, Name: "Docs", StartedAt: 1}
@@ -144,13 +147,13 @@ func TestBoardTabRings(t *testing.T) {
 		}
 		return b.Jobs[0].Attention, rings
 	}
-	if card, rings := tabs(); card || rings[0] || rings[ci.ID] || rings[docs.ID] {
+	if card, rings := tabs(); card || rings[first.ID] || rings[ci.ID] || rings[docs.ID] {
 		t.Fatalf("no rings yet: card %v tabs %v", card, rings)
 	}
 
 	st.UpdateThreadFields(ci.ID, map[string]any{"attention_at": int64(5)})
 	st.UpdateThreadFields(docs.ID, map[string]any{"attention_at": int64(6)})
-	if card, rings := tabs(); !card || rings[0] || !rings[ci.ID] || !rings[docs.ID] {
+	if card, rings := tabs(); !card || rings[first.ID] || !rings[ci.ID] || !rings[docs.ID] {
 		t.Fatalf("a ringing tab rings the card, working or not: card %v tabs %v", card, rings)
 	}
 	if code := call("POST", "/api/job/seen", `{"slug":"multi","thread":`+jsonInt(ci.ID)+`}`, nil); code != http.StatusOK {
@@ -164,15 +167,14 @@ func TestBoardTabRings(t *testing.T) {
 		t.Fatalf("every tab seen: card %v tabs %v", card, rings)
 	}
 
-	j, _ = st.GetJobBySlug("multi")
-	st.UpdateJobFields(j.ID, j.Rev, map[string]any{"own_attention_at": int64(7)})
-	if card, rings := tabs(); !card || !rings[0] {
+	st.UpdateThreadFields(first.ID, map[string]any{"attention_at": int64(7)})
+	if card, rings := tabs(); !card || !rings[first.ID] {
 		t.Fatalf("the first tab rings: card %v tabs %v", card, rings)
 	}
 	if code := call("POST", "/api/job/seen", `{"slug":"multi"}`, nil); code != http.StatusOK {
 		t.Fatalf("seen on the first tab: %d", code)
 	}
-	if card, rings := tabs(); card || rings[0] {
+	if card, rings := tabs(); card || rings[first.ID] {
 		t.Fatalf("seen with no thread is the first tab's: card %v tabs %v", card, rings)
 	}
 

@@ -13,7 +13,7 @@ import (
 )
 
 // threadSelf resolves ?job_dir= (or a body's) to the job and the id of the
-// pi asking: 0 for the job's own, else the thread's.
+// tab asking.
 func (a *API) threadSelf(w http.ResponseWriter, dir string) (*store.Job, int64, bool) {
 	dir = filepath.Clean(strings.TrimSpace(dir))
 	j, t, err := a.Svc.LookupThreadDir(dir)
@@ -21,10 +21,7 @@ func (a *API) threadSelf(w http.ResponseWriter, dir string) (*store.Job, int64, 
 		writeFailure(w, "threads", err)
 		return nil, 0, false
 	}
-	if t != nil {
-		return j, t.ID, true
-	}
-	return j, 0, true
+	return j, t.ID, true
 }
 
 // jobThreads is GET /api/job/threads?job_dir=: the job's pis as the threads
@@ -77,7 +74,7 @@ func (a *API) jobThreadsUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 // jobThreadsHistory is GET /api/job/threads/history?job_dir=&thread=: a
-// thread's whole conversation (0 = the job's own pi).
+// thread's whole conversation.
 func (a *API) jobThreadsHistory(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "GET only")
@@ -89,7 +86,7 @@ func (a *API) jobThreadsHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("thread")), 10, 64)
 	if err != nil || id < 0 {
-		writeError(w, http.StatusBadRequest, "thread must be a thread id (0 for the job's own pi)")
+		writeError(w, http.StatusBadRequest, "thread must be a thread id")
 		return
 	}
 	text, err := a.Svc.ThreadHistory(j, id)
@@ -126,16 +123,6 @@ func (a *API) jobThreadsRename(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) renameSelf(j *store.Job, self int64, name string) (string, string, error) {
-	if self == 0 {
-		if err := a.Svc.RenameOwnThread(j, name); err != nil {
-			return "", "", err
-		}
-		j, err := a.Svc.Store.GetJobByID(j.ID)
-		if err != nil {
-			return "", "", err
-		}
-		return jobs.OwnName(j), jobs.OwnPiName(j), nil
-	}
 	t, err := a.Svc.LookupThread(j, self)
 	if err != nil {
 		return "", "", err

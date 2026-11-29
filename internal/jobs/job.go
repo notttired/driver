@@ -142,50 +142,18 @@ func CleanLaneName(s string) (string, error) {
 // FreshSessionName is the tmux session a job is launched in: drv-<slug>-<id>.
 func FreshSessionName(j *store.Job) string { return fmt.Sprintf("drv-%s-%d", j.Slug, j.ID) }
 
-// SessionName is the job's recorded tmux session, or the fresh name when
-// none was recorded yet.
-func SessionName(j *store.Job) string {
-	if j.Tmux != "" {
-		return j.Tmux
-	}
-	return FreshSessionName(j)
-}
-
 // FreshJobDir is <home>/jobs/<slug>-<id>, the dir a new launch uses.
 func (c Config) FreshJobDir(j *store.Job) string {
 	return filepath.Join(c.JobsDir(), fmt.Sprintf("%s-%d", j.Slug, j.ID))
 }
 
-// OwnDir is where the job's own pi keeps its session.jsonl / status.json:
-// the directory of its recorded session file (a rename does not move the
-// dir; a thread promoted to the job's own pi keeps its t<id> dir), else the
-// fresh dir.
-func (c Config) OwnDir(j *store.Job) string {
-	if j.PiSession != "" {
-		return filepath.Dir(j.PiSession)
-	}
-	return c.FreshJobDir(j)
-}
-
 var threadDirRe = regexp.MustCompile(`^t\d+$`)
 
-// JobDir is the job's root dir, which the threads' t<id> dirs sit under:
-// the own pi's dir, or its parent when the own pi lives in a thread's dir.
-func (c Config) JobDir(j *store.Job) string {
-	own := c.OwnDir(j)
-	if threadDirRe.MatchString(filepath.Base(own)) {
-		return filepath.Dir(own)
+func rootOf(dir string) string {
+	if threadDirRe.MatchString(filepath.Base(dir)) {
+		return filepath.Dir(dir)
 	}
-	return own
-}
-
-// OwnName is what the tab of the job's own pi is called: the name it had
-// as a thread, when it was one, else the job's.
-func OwnName(j *store.Job) string {
-	if j.ThreadName != "" {
-		return j.ThreadName
-	}
-	return j.DisplayName()
+	return dir
 }
 
 var prPathRe = regexp.MustCompile(`^/[^/]+/[^/]+/pull/\d+/?$`)

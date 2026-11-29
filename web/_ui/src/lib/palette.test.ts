@@ -17,7 +17,7 @@ const jobs: WebJob[] = [
     pi: { state: "working", tool: "bash", ts: NOW },
     links: [{ id: 1, kind: "github_pr", url: "https://github.com/acme/search/pull/482", status: "open", mentions: 1 }],
     threads: [
-      { id: 0, name: "search-reindex", live: true, pi: { state: "working", tool: "bash", ts: NOW } },
+      { id: 3, name: "search-reindex", live: true, pi: { state: "working", tool: "bash", ts: NOW } },
       { id: 4, name: "CI flake", live: true, pi: { state: "idle", reason: "idle", ts: NOW } },
     ],
   }),
@@ -28,10 +28,10 @@ const jobs: WebJob[] = [
 const titles = (q: string) => searchPalette(jobs, lanes, q).map((i) => i.title);
 
 describe("searchPalette", () => {
-  it("lists every job and thread in board order when nothing is typed, archived last", () => {
+  it("lists every tab, the first as any other, and every job without tabs, in board order when nothing is typed, archived last", () => {
     const items = searchPalette(jobs, lanes, "");
-    expect(items.map((i) => i.key)).toEqual(["stripe-webhooks", "search-reindex", "search-reindex#t4", "onboarding-copy", "rate-limits", "archive:spike-graphql-12"]);
-    expect(items[1]).toMatchObject({ slug: "search-reindex", thread: 0, title: "search-reindex", column: "WORKING" });
+    expect(items.map((i) => i.key)).toEqual(["stripe-webhooks", "search-reindex#t3", "search-reindex#t4", "onboarding-copy", "rate-limits", "archive:spike-graphql-12"]);
+    expect(items[1]).toMatchObject({ slug: "search-reindex", thread: 3, title: "search-reindex", column: "WORKING" });
     expect(items[1]!.token.text).toBe("● working");
     expect(items[1]!.token.detail).toBe("⚙ bash");
     expect(items[2]).toMatchObject({ slug: "search-reindex", thread: 4, title: "search-reindex · CI flake", column: "WORKING" });

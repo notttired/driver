@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"net/http"
 	"sort"
 	"time"
@@ -43,7 +42,7 @@ type webJob struct {
 	Attention     bool         `json:"attention,omitempty"` // turned blocked on its own, or a tab stopped, not looked at since
 	Retryable     bool         `json:"retryable,omitempty"`
 	Lane          int64        `json:"lane,omitempty"`
-	Threads       []webThread  `json:"threads,omitempty"` // the job's tabs: its own pi first
+	Threads       []webThread  `json:"threads,omitempty"` // the job's open tabs, in their order
 }
 
 type webLane struct {
@@ -138,32 +137,19 @@ func (a *API) buildBoard() (*webBoard, error) {
 		for _, id := range store.ApplyColumnOrder(members[col], order[col]) {
 			j := byID[id]
 			state := jobs.DisplayState(j)
-			sess := jobs.SessionName(j)
-			live := snap.Live(sess)
-			status := a.Svc.Cfg.ReadStatus(j)
-			own := jobs.Observe(j, live, status, now)
-			retryable := false
-			if own.State == "blocked" && own.Pi != nil {
-				if conv, err := a.conversations.record(j); err == nil {
-					retryable = jobs.PlanRetry(j, live, status, conv) != jobs.RetryNone
-					if msg, failed := conv.Failed(); failed {
-						own.Pi.Error = cmp.Or(msg, "error")
-					}
-				}
-			}
 			var threads []webThread
-			obs := own
-			attention := j.AttentionAt != 0
+			var all []jobs.Observation
 			if jobs.Opened(j) && j.State != "done" {
-				var all []jobs.Observation
-				threads, all, err = a.threadsOf(j, webThread{ID: 0, Name: jobs.OwnName(j), Live: live, Pi: own.Pi, Retryable: retryable, StartedAt: j.StartedAt, Attention: j.OwnAttentionAt != 0}, own, now)
-				if err != nil {
+				if threads, all, err = a.threadsOf(j, snap, now); err != nil {
 					return nil, err
 				}
-				obs = jobs.Combine(all)
-				for _, t := range threads {
-					attention = attention || t.Attention
-				}
+			}
+			obs := jobs.Observe(j, all)
+			live, retryable, attention := false, false, j.AttentionAt != 0
+			for _, t := range threads {
+				live = live || t.Live
+				retryable = retryable || (t.Retryable && j.State == "blocked")
+				attention = attention || t.Attention
 			}
 			out = append(out, webJob{
 				Slug: j.Slug, Name: j.Name, Dir: j.Dir, Model: j.Model, Color: j.Color,

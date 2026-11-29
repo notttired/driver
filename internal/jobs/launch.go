@@ -24,27 +24,16 @@ func ShellQuote(s string) string {
 // `<jobdir>/session.jsonl`), a reactivate and a retry (the job's current
 // session file, which pi resumes; pi may have moved off session.jsonl with a
 // /fork or /new of its own — the tick follows it, see daemon.followSession).
-// pi's session name is the job's display name (the name the operator typed,
-// else the slug), so pi's footer reads as the board does.
-func (c Config) LaunchCommand(j *store.Job, piBin, jobDir, sessionFile string, prompt ...string) string {
-	return c.launchCommand(j, OwnPiName(j), piBin, jobDir, sessionFile, prompt...)
-}
-
-func OwnPiName(j *store.Job) string {
-	if j.ThreadName != "" {
-		return j.DisplayName() + " · " + j.ThreadName
-	}
-	return j.DisplayName()
-}
-
-// ThreadLaunchCommand is LaunchCommand for one of the job's threads: the
-// same job, slug, model and flags; its own job dir (the thread's, where its
-// status.json goes) and session file; named "<job> · <thread>".
+// pi's session name is the job's display name, with the tab's after it when
+// the tab has a name of its own, so pi's footer reads as the board does.
 func (c Config) ThreadLaunchCommand(j *store.Job, t *store.Thread, piBin, sessionFile string, prompt ...string) string {
 	return c.launchCommand(j, ThreadPiName(j, t), piBin, filepath.Dir(sessionFile), sessionFile, prompt...)
 }
 
 func ThreadPiName(j *store.Job, t *store.Thread) string {
+	if t.Name == j.DisplayName() {
+		return t.Name
+	}
 	return j.DisplayName() + " · " + t.Name
 }
 

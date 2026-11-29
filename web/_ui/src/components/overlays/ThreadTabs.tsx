@@ -11,7 +11,7 @@ export interface ThreadTabsProps {
   slug: string;
   /** the job's tabs, in their order (WebJob.threads) */
   threads: WebThread[];
-  /** the tab shown: a thread id, 0 for the job's own pi */
+  /** the tab shown: a thread id, 0 for the job's first */
   current: number;
   onSelect: (id: number) => void;
   /** a thread was opened, closed or renamed: the board should refetch
@@ -21,10 +21,8 @@ export interface ThreadTabsProps {
 }
 
 /** Close a tab's pi, no questions asked: its conversation stays with the
- *  job, so nothing is lost. The first tab (id 0) closes too — the daemon
- *  hands its place to the next thread. The tab in view falls back to the
- *  job's own when it was this one; the board refetches. Shared by the tab's
- *  ✕ and ⌘W. */
+ *  job, so nothing is lost. The tab in view falls back to the first when it
+ *  was this one; the board refetches. Shared by the tab's ✕ and ⌘W. */
 export function closeThreadNow(
   slug: string,
   t: WebThread,
@@ -80,13 +78,12 @@ function SortableTab({ id, children }: SortableTabProps) {
 }
 
 /**
- * The tabs above a job's pane: one per pi — the job's own first, then every
- * open thread, until you drag them into another order — each with a dot for
- * its state. `+` opens a thread from the current tab (a copy of its
- * conversation under a name you type); ✕ closes a tab's pi (the conversation
- * stays with the job; closing the first tab hands its place to the next),
+ * The tabs above a job's pane: one per pi, in the order they were opened
+ * until you drag them into another — each with a dot for its state. `+`
+ * opens a thread from the current tab (a copy of its conversation under a
+ * name you type); ✕ closes a tab's pi (the conversation stays with the job),
  * never the last one, and ⌘⇧T brings the tab closed last back; a
- * double-click renames a thread.
+ * double-click renames a tab.
  */
 export function ThreadTabs({ slug, threads, current, onSelect, onChanged, onToast }: ThreadTabsProps) {
   const [adding, setAdding] = useState(false);

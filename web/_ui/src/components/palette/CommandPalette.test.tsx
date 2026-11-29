@@ -16,7 +16,7 @@ const jobs: WebJob[] = [
     live: true,
     pi: { state: "working", tool: "bash", ts: NOW },
     threads: [
-      { id: 0, name: "search-reindex", live: true, pi: { state: "working", tool: "bash", ts: NOW } },
+      { id: 3, name: "search-reindex", live: true, pi: { state: "working", tool: "bash", ts: NOW } },
       { id: 4, name: "CI flake", live: true, pi: { state: "idle", reason: "idle", ts: NOW } },
     ],
   }),

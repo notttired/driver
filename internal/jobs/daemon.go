@@ -145,62 +145,42 @@ func (d *Daemon) tick() (live int, firstErr error) {
 			continue
 		}
 		seen[j.ID] = true
-		seenKeys[jobKey(j)] = true
-		sess := SessionName(j)
-		isLive := snap.Live(sess)
-		if isLive {
-			live++
-		} else if d.tickN == 1 {
-			d.goneAtStart[jobKey(j)] = true
-		}
-		st := d.svc.Cfg.ReadStatus(j)
-		if st != nil {
-			note(d.followSession(j, st.Session))
-		}
-		own := Observe(j, isLive, st, now)
-		tab := func(key string, o Observation, ringAt, thread int64, title string, set func(int64) error) {
-			reason, err := d.ring(key, o, ringAt, now, set)
-			note(err)
-			if reason != "" {
-				d.Notify(Notice{Slug: j.Slug, Thread: thread, Title: title, Body: reason})
-			}
-		}
-		tab(jobKey(j), own, j.OwnAttentionAt, 0, OwnPiName(j), func(at int64) error { return d.svc.Store.SetOwnAttention(j.ID, at) })
-		all := []Observation{own}
 		threads, err := d.svc.OpenThreads(j)
 		if err != nil {
 			note(err)
 		}
+		var all []Observation
+		var back []*store.Thread
 		for _, t := range threads {
-			seenKeys[threadKey(j, t)] = true
-			tsess := ThreadSessionName(j, t)
-			tlive := snap.Live(tsess)
+			key := threadKey(j, t)
+			seenKeys[key] = true
+			tlive := snap.Live(ThreadSessionName(j, t))
 			if tlive {
 				live++
 			} else if d.tickN == 1 {
-				d.goneAtStart[threadKey(j, t)] = true
+				d.goneAtStart[key] = true
 			}
 			tst := d.svc.Cfg.ReadThreadStatus(j, t)
 			if tst != nil {
 				note(d.followThreadSession(j, t, tst.Session))
 			}
 			tobs := ObserveThread(j.State, t.StartedAt, tlive, tst, now)
-			tab(threadKey(j, t), tobs, t.AttentionAt, t.ID, ThreadPiName(j, t), func(at int64) error {
+			reason, err := d.ring(key, tobs, t.AttentionAt, now, func(at int64) error {
 				return d.svc.Store.UpdateThreadFields(t.ID, map[string]any{"attention_at": at})
 			})
+			note(err)
+			if reason != "" {
+				d.Notify(Notice{Slug: j.Slug, Thread: t.ID, Title: ThreadPiName(j, t), Body: reason})
+			}
 			all = append(all, tobs)
-			if d.goneAtStart[threadKey(j, t)] && d.tickN > 1 {
-				delete(d.goneAtStart, threadKey(j, t))
+			if d.goneAtStart[key] && d.tickN > 1 {
+				delete(d.goneAtStart, key)
 				if !tlive {
-					if err := d.svc.RetryThread(j, t); err != nil {
-						log.Printf("%s · %s: not brought back: %v", j.Slug, t.Name, err)
-					} else {
-						log.Printf("%s · %s: brought back — its pi was gone when driver started", j.Slug, t.Name)
-					}
+					back = append(back, t)
 				}
 			}
 		}
-		obs := Combine(all)
+		obs := Observe(j, all)
 		state, hold := holdBlocked(j.State, obs.State, d.blockedSince[j.ID], d.tickN)
 		if hold == 0 {
 			delete(d.blockedSince, j.ID)
@@ -234,14 +214,11 @@ func (d *Daemon) tick() (live int, firstErr error) {
 			}
 			j.State, j.Rev = state, rev
 		}
-		if d.goneAtStart[jobKey(j)] && (isLive || j.State == "blocked") {
-			delete(d.goneAtStart, jobKey(j))
-			if !isLive {
-				if err := d.svc.Retry(j); err != nil {
-					log.Printf("%s: not brought back: %v", j.Slug, err)
-				} else {
-					log.Printf("%s: brought back — its pi was gone when driver started", j.Slug)
-				}
+		for _, t := range back {
+			if err := d.svc.RetryThread(j, t); err != nil {
+				log.Printf("%s · %s: not brought back: %v", j.Slug, t.Name, err)
+			} else {
+				log.Printf("%s · %s: brought back — its pi was gone when driver started", j.Slug, t.Name)
 			}
 		}
 	}
@@ -273,9 +250,6 @@ func (d *Daemon) tick() (live int, firstErr error) {
 		}
 	}
 	for _, j := range jobs {
-		if j.PiSession != "" {
-			note(d.scanner.scan(j))
-		}
 		threads, err := d.svc.Store.ListThreads(j.ID)
 		if err != nil {
 			note(err)
@@ -525,37 +499,18 @@ func mapPRState(state string, draft bool) string {
 	return ""
 }
 
-// followSession keeps j's pi_session on the file pi is writing. pi can leave
+// followThreadSession keeps a tab's pi_session on the file pi is writing. pi can leave
 // the file it was launched on without leaving the job: its /fork (a new
 // session holding the branch up to the chosen message) and /new both create
 // `<timestamp>_<id>.jsonl` beside it, and /resume switches to any file;
 // status.json's `session` names the current one. When that is another regular
-// file in the job dir the job follows it: pi_session moves — the record, the
+// file in the tab's dir the tab follows it: pi_session moves — the record, the
 // link scanner, reactivate and fork all read it — the scanner forgets its
 // offset so the new file is read from its start (attaching is idempotent),
-// and j carries the new path and rev for the rest of the tick. A file
-// outside the job dir is not followed (the job dir IS pi_session's
+// and t carries the new path for the rest of the tick. A file
+// outside the tab's dir is not followed (the tab's dir IS pi_session's
 // directory) and is logged once; a path pi has not written yet (a /new
 // before its first message) is left for a later tick.
-func (d *Daemon) followSession(j *store.Job, session string) error {
-	moved, err := d.follow(jobKey(j), j.Slug, j.PiSession, d.svc.Cfg.OwnDir(j), session, func(path string) error {
-		rev, err := d.svc.Store.UpdateJobFields(j.ID, j.Rev, map[string]any{"pi_session": path})
-		if err != nil {
-			return err
-		}
-		j.PiSession, j.Rev = path, rev
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("%s: follow session %s: %w", j.Slug, filepath.Base(session), err)
-	}
-	if moved {
-		return d.scanner.forget(jobKey(j))
-	}
-	return nil
-}
-
-// followThreadSession is followSession for a thread's pi.
 func (d *Daemon) followThreadSession(j *store.Job, t *store.Thread, session string) error {
 	moved, err := d.follow(threadKey(j, t), j.Slug+" · "+t.Name, t.PiSession, d.svc.Cfg.ThreadDir(j, t), session, func(path string) error {
 		if err := d.svc.Store.UpdateThreadFields(t.ID, map[string]any{"pi_session": path}); err != nil {

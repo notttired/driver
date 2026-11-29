@@ -13,7 +13,7 @@ export const CONVERSATION_POLL_MS = 3000;
 
 export interface ConversationPanelProps {
   slug: string;
-  /** the tab shown: a thread id, 0 (default) for the job's own pi */
+  /** the tab shown: a thread id, 0 (default) for the job's first */
   thread?: number;
   /** the job has (or had) a pi session; nothing to read before that */
   opened: boolean;

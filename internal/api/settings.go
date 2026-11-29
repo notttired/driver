@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"driver/internal/jobs"
-	"driver/internal/store"
 )
 
 // jobPaste is POST /api/job/paste {"slug", "thread"?, "text"}: text into
@@ -27,12 +26,10 @@ func (a *API) jobPaste(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, "paste", err)
 		return
 	}
-	var t *store.Thread
-	if req.Thread != 0 {
-		if t, err = a.Svc.LookupThread(j, req.Thread); err != nil {
-			writeThreadFailure(w, err)
-			return
-		}
+	t, err := a.tab(j, req.Thread)
+	if err != nil {
+		writeThreadFailure(w, err)
+		return
 	}
 	if err := a.Svc.Paste(j, t, req.Text); err != nil {
 		writeFailure(w, "paste", err)

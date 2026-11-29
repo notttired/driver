@@ -12,9 +12,8 @@ import (
 	"driver/internal/store"
 )
 
-// A scan key names one session file the scanner follows: a job's own
-// ("<job id>") or a thread's ("<job id>/t<thread id>").
-func jobKey(j *store.Job) string                     { return strconv.FormatInt(j.ID, 10) }
+// A scan key names one session file the scanner follows: a tab's
+// ("<job id>/t<thread id>").
 func threadKey(j *store.Job, t *store.Thread) string { return fmt.Sprintf("%d/t%d", j.ID, t.ID) }
 
 func scanOffsetKey(key string) string   { return "scan:" + key }
@@ -125,23 +124,17 @@ func (p *sessionScanner) checkGeneration() error {
 	return nil
 }
 
-// scan reads what pi appended to j's own session since the saved offset.
-func (p *sessionScanner) scan(j *store.Job) error {
-	if err := p.checkGeneration(); err != nil {
-		return err
-	}
-	if err := p.countMentions(j); err != nil {
-		return err
-	}
-	return p.scanFile(j, jobKey(j), j.PiSession)
-}
-
-// scanThread reads what a thread's pi appended to its session.
+// scanThread reads what a tab's pi appended to its session since the saved
+// offset.
 func (p *sessionScanner) scanThread(j *store.Job, t *store.Thread) error {
 	if err := p.checkGeneration(); err != nil {
 		return err
 	}
-	return p.scanFile(j, threadKey(j, t), t.PiSession)
+	key := threadKey(j, t)
+	if err := p.countMentions(j, key, t.PiSession); err != nil {
+		return err
+	}
+	return p.scanFile(j, key, t.PiSession)
 }
 
 func (p *sessionScanner) scanFile(j *store.Job, key, path string) error {
@@ -209,8 +202,7 @@ func sightingsIn(line []byte, pending map[string]bool) []sighting {
 	return out
 }
 
-func (p *sessionScanner) countMentions(j *store.Job) error {
-	key := jobKey(j)
+func (p *sessionScanner) countMentions(j *store.Job, key, path string) error {
 	v, err := p.st.GetKV(scanMentionsKey(key))
 	if err != nil {
 		return nil
@@ -220,7 +212,7 @@ func (p *sessionScanner) countMentions(j *store.Job) error {
 	next := from
 	if from < upTo {
 		var lines [][]byte
-		if lines, next, err = pi.ReadNewLines(j.PiSession, from); err != nil {
+		if lines, next, err = pi.ReadNewLines(path, from); err != nil {
 			return fmt.Errorf("%s: count mentions: %w", j.Slug, err)
 		}
 		if p.backfill[key] == nil {

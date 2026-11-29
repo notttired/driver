@@ -541,6 +541,28 @@ describe("BoardView (DOM smoke test)", () => {
     expect(bodies.filter((b) => b.path === "/api/job/seen")).toHaveLength(1);
   });
 
+  it("opening a card on its first tab acknowledges that tab, by its id", async () => {
+    const board = fixtureBoard();
+    const NOW2 = Math.floor(Date.now() / 1000);
+    board.jobs.push(
+      makeJob({
+        slug: "threaded",
+        state: "blocked",
+        live: true,
+        pi: { state: "idle", reason: "idle", ts: NOW2 },
+        attention: true,
+        threads: [
+          { id: 3, name: "threaded", live: true, pi: { state: "idle", reason: "idle", ts: NOW2 }, attention: true },
+          { id: 5, name: "CI", live: true, pi: { state: "idle", reason: "idle", ts: NOW2 } },
+        ],
+      }),
+    );
+    installFetch(board);
+    render(<App />);
+    fireEvent.click((await screen.findByText("threaded")).closest(".card")!);
+    await waitFor(() => expect(bodies.filter((b) => b.path === "/api/job/seen")).toEqual([{ path: "/api/job/seen", slug: "threaded", thread: 3 }]));
+  });
+
   it("shows a custom column after DONE with the cards parked in it, in their own state", async () => {
     const board = fixtureBoard();
     board.lanes = [{ id: 3, name: "later" }, { id: 5, name: "review" }];

@@ -16,7 +16,7 @@ export function activatePaneLink(e: Pick<MouseEvent, "metaKey" | "ctrlKey">, url
 }
 
 /** `ws(s)://<host>/api/term?slug=…[&thread=N]` — same origin, so the vite
- *  proxy and the embedded server both work. thread 0 is the job's own pi. */
+ *  proxy and the embedded server both work. thread 0 is the job's first tab. */
 export function termSocketUrl(slug: string, thread = 0, loc: Pick<Location, "protocol" | "host"> = window.location): string {
   const proto = loc.protocol === "https:" ? "wss:" : "ws:";
   return `${proto}//${loc.host}/api/term?slug=${encodeURIComponent(slug)}${thread ? `&thread=${thread}` : ""}`;
@@ -43,7 +43,7 @@ function readTheme() {
 
 export interface TerminalPaneProps {
   slug: string;
-  /** the tab shown: a thread id, 0 (default) for the job's own pi */
+  /** the tab shown: a thread id, 0 (default) for the job's first */
   thread?: number;
   /** true whenever a tmux session can exist — an opened draft (pi at its
    *  prompt), working and blocked jobs, whose session stays even after pi

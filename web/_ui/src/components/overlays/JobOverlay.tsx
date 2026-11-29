@@ -50,7 +50,7 @@ type RegisterFlush = (fn: Flush | null) => void;
 export interface JobOverlayProps {
   /** board key (jobKey()) of the open job, null when closed */
   openKey: string | null;
-  /** the tab shown: a thread id, 0 for the job's own pi (the app's, so the
+  /** the tab shown: a thread id, 0 for the job's first (the app's, so the
    *  palette can open a job on a thread) */
   thread: number;
   onThread: (id: number) => void;
@@ -225,18 +225,20 @@ function JobPanel({
   // view (pi went quiet again), they are looking at it, so it goes again.
   const attention = job?.attention ?? false;
   const tabs = job?.threads ?? [];
-  const due = tabs.some((t) => t.attention) ? (tabs.find((t) => t.id === thread)?.attention ?? false) : attention;
+  const shown = tabs.find((t) => t.id === thread) ?? tabs[0];
+  const shownId = shown?.id ?? 0;
+  const due = tabs.some((t) => t.attention) ? (shown?.attention ?? false) : attention;
   const acknowledged = useRef<string | null>(null);
   useEffect(() => {
     if (!due) {
       acknowledged.current = null;
       return;
     }
-    const key = `${slug}/${thread}`;
+    const key = `${slug}/${shownId}`;
     if (acknowledged.current === key) return;
     acknowledged.current = key;
-    void mutate(() => seenJob(slug, thread));
-  }, [due, slug, thread, mutate]);
+    void mutate(() => seenJob(slug, shownId));
+  }, [due, slug, shownId, mutate]);
 
   // the model datalist is only needed by the launch form
   const editable = form?.editable ?? false;
@@ -272,8 +274,8 @@ function JobPanel({
 
   const tok = statusToken(job ?? { state: form?.state ?? "draft" });
   const dir = job?.dir ?? form?.dir ?? "";
-  // the tabs: the job's own pi and its threads; the one shown is the app's
-  // (another job starts on its own pi) and falls back to the job's own when
+  // the tabs: the job's pis; the one shown is the app's (another job
+  // starts on its first) and falls back to the first when
   // the thread it was on is closed
   const title = title0(job, form, slug);
   const jobThreads = job?.threads;

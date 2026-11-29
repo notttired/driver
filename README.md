@@ -89,9 +89,9 @@ the shell that ran `make install`.
 
 **New job.** Give it a name and a working directory (autocompletes; the agent
 manages its own checkout there — one repo, several, or none), pick a model or
-leave pi's default, and press START: the daemon opens a tmux session
-`drv-<slug>-<id>` in that directory running `pi`, and the card opens on its
-pane. The card carries the name as you typed it; the slug derived from it
+leave pi's default, and press START: the daemon opens the job's first tab, a
+tmux session `drv-<slug>-<id>-t<n>` in that directory running `pi`, and the
+card opens on its pane. The card carries the name as you typed it; the slug derived from it
 (`Fix the -50 bug` → `fix-the-50-bug`) names the tmux session and is what the
 API and `tmux attach` go by. There is no spec to write first — whatever you
 type into pi is its first prompt. Until pi starts on it the card sits in **draft** as `○ pi open`; it
@@ -103,7 +103,7 @@ on the right, a record of the conversation — what you typed and pi's final
 answer to each message, without the narration between tool calls, each as a
 card a few lines tall that opens whole when clicked — with the links beneath,
 and NOTES beside CONVERSATION in its head to show your notes in its place. The pane is the real tmux session — type in it
-exactly as you would in a terminal (`tmux attach -t drv-<slug>-<id>` works too),
+exactly as you would in a terminal (`tmux attach -t drv-<slug>-<id>-t<n>` works too),
 ⌘← / ⌘→ jump to the start / end of the line in pi's editor as they do anywhere
 else on the Mac, ⌘⌫ deletes the whole line, and ⌘-click a URL in it to open it
 in your browser.
@@ -160,8 +160,8 @@ rules: no skipped checks, no merge without the required approvals. After
 the merge it follows the deploy and watches for 30 minutes, changing
 nothing more; it says so if anything looks wrong.
 
-**Threads.** The tabs above the pane are the job's pis: the job's own first,
-then every thread you opened. `+` opens a thread — another pi with the same
+**Threads.** The tabs above the pane are the job's pis: the one START
+opened, named as the job, then every thread you opened — all alike. `+` opens a thread — another pi with the same
 tools, in the same directory, starting from a copy of the conversation in the
 tab you are on up to its finished work (a turn still under way stays behind;
 the thread hears its answer later as context), under a name you type (⌘T
@@ -169,24 +169,23 @@ opens one named "thread N" without asking) — so one thread can carry on with t
 task while you ask another something else. Each tab has its own pane and its
 own record (the CONVERSATION panel follows the tab); STOP and RETRY act on
 the tab you are on, ⌘⇧] / ⌘⇧[ move to the next / previous tab, and ⌘W closes
-the thread you are on — on the job's own tab it closes the overlay, and it
+the tab you are on — on the last one left it closes the overlay, and it
 never closes Driver's window. The card is working while any thread works, and needs
 you when every thread has stopped. A tab wears the card's ring when its pi stops on
 its own and you have not looked at it since, and the card rings while any
 of its tabs does, even while another thread works. Looking at a tab takes
 its ring off, so the card's goes once you have seen every tab that rang. ✕ on a tab (or ⌘W on it) closes its pi — what it
-said stays with the job — the first tab included, in which case the next
-thread takes its place as the job's own pi; the last tab always stays.
+said stays with the job — any tab, the first too; the last tab always stays.
 **⌘⇧T** brings the tab closed last back, with its conversation and in
 the slot it had; press it again for the one closed before. Drag a tab
 to move it — any tab, the first too; the order is kept with the job. A
 double-click renames a tab, the first as any other. A thread also names itself once you tell it
 what it is for ("you're the thread for topic E"): its tab and pi's footer
 turn into a few words for that purpose. It never names itself on a guess or
-from the task you give it. The first tab names itself the same way; the
-card keeps the job's name. Each job opens on the tab you left it on.
-DONE and CANCEL close every thread. `tmux attach -t drv-<slug>-<id>-t<n>` reaches a thread's pane
-from a terminal.
+from the task you give it; the card keeps the job's name. Each job opens on
+the tab you left it on. DONE closes every tab and reactivate brings them all
+back; a fork copies every open tab; CANCEL drops them. `tmux attach -t
+drv-<slug>-<id>-t<n>` reaches a tab's pane from a terminal.
 
 The threads hear each other. Every message you send a thread arrives with
 what the other threads have said since that thread last heard from them —

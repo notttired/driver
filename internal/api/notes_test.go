@@ -26,7 +26,7 @@ func TestJobNotes(t *testing.T) {
 		t.Fatal(err)
 	}
 	jobDir := svc.Cfg.FreshJobDir(j)
-	if _, err := st.UpdateJobFields(j.ID, j.Rev, map[string]any{"pi_session": filepath.Join(jobDir, "session.jsonl")}); err != nil {
+	if _, err := st.CreateThread(&store.Thread{JobID: j.ID, Name: "notes", PiSession: filepath.Join(jobDir, "session.jsonl")}); err != nil {
 		t.Fatal(err)
 	}
 	post := func(body string) (int, map[string]any) {

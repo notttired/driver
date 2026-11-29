@@ -119,7 +119,7 @@ export const fetchModels = (signal?: AbortSignal) =>
 export const fetchTabs = (signal?: AbortSignal) => getJSON<TabsResponse>("/api/tabs", signal);
 
 /** The record of a job's conversation: your messages and pi's final answers.
- *  thread 0 (or absent) is the job's own pi; else that thread's. */
+ *  thread 0 (or absent) is the job's first tab; else that thread's. */
 export const fetchConversation = (slug: string, thread = 0, signal?: AbortSignal) =>
   getJSON<WebConversation>(`/api/job/conversation?slug=${encodeURIComponent(slug)}${thread ? `&thread=${thread}` : ""}`, signal);
 
@@ -155,7 +155,7 @@ export const unarchiveJob = slugAction("/api/unarchive");
 export const deleteJob = slugAction("/api/delete");
 /** ⌘-click on a card (or the overlay's dir): open the job's directory in the editor — VS Code unless DRIVER_EDITOR says otherwise. */
 export const openJobDir = slugAction("/api/job/open");
-/** the operator is looking at a tab of the job (thread 0: its own pi): takes that tab's ring, and the card's own, off */
+/** the operator is looking at a tab of the job (thread 0: its first): takes that tab's ring, and the card's own, off */
 export const seenJob = (slug: string, thread: number) => postJSON<OkResponse>("/api/job/seen", { slug, thread });
 
 export const reorderColumn = (column: Column, slugs: readonly string[]) =>
@@ -170,7 +170,7 @@ export const reorderColumns = (columns: readonly Column[]) =>
 const THREAD_ENDPOINT = "/api/job/thread";
 
 /** Open a thread on the job: a copy of thread `from`'s conversation (0 = the
- *  job's own) with a pi of its own, named `name`. */
+ *  first tab's) with a pi of its own, named `name`. */
 export const openThread = (slug: string, from: number, name: string) =>
   postJSON<OpenThreadResult>(THREAD_ENDPOINT, { slug, op: "open", from, name }, { timeoutMs: SUBMIT_TIMEOUT_MS });
 export const closeThread = (slug: string, id: number) => postJSON<OkResponse>(THREAD_ENDPOINT, { slug, op: "close", id });
@@ -184,7 +184,7 @@ export const restoreThread = (slug: string) =>
 export const orderThreads = (slug: string, order: readonly number[]) =>
   postJSON<OkResponse>(THREAD_ENDPOINT, { slug, op: "order", order });
 
-/** Put text into a pane's pi editor, nothing sent (thread 0: the job's own pi). */
+/** Put text into a pane's pi editor, nothing sent (thread 0: the job's first tab). */
 export const pasteIntoJob = (slug: string, thread: number, text: string) =>
   postJSON<OkResponse>("/api/job/paste", { slug, thread, text });
 

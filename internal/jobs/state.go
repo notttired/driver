@@ -31,19 +31,22 @@ type Observation struct {
 }
 
 // Observe derives a job's state (docs/DESIGN.md "State derivation") from its
-// stored state, tmux liveness, pi's status.json (nil = not written yet) and
-// the clock. It is pure, so the tick and the board share it.
-func Observe(j *store.Job, live bool, st *pi.Status, now int64) Observation {
+// stored state and its open tabs' observations. It is pure, so the tick and
+// the board share it.
+func Observe(j *store.Job, tabs []Observation) Observation {
 	switch j.State {
 	case "":
 		return Observation{State: "draft"}
 	case "done":
 		return Observation{State: "done"}
 	}
-	return ObserveThread(j.State, j.StartedAt, live, st, now)
+	if len(tabs) == 0 {
+		return Observation{State: "blocked", Pi: &PiInfo{State: "exited", Reason: "exited", TS: j.StartedAt}}
+	}
+	return Combine(tabs)
 }
 
-// ObserveThread derives one pi's state — the job's own or a thread's — from
+// ObserveThread derives one tab's state from
 // the job's stored state (ready, working or blocked: the column a pi that
 // has not reported yet keeps), the pi's tmux liveness, its status.json and
 // the clock.
@@ -113,9 +116,6 @@ func holdBlocked(persisted, derived string, firstTick, tickN int) (string, int) 
 	return "blocked", firstTick
 }
 
-// ReadStatus reads a job's status.json; nil when absent or unreadable.
-func (c Config) ReadStatus(j *store.Job) *pi.Status { return readStatus(c.OwnDir(j)) }
-
 // ReadThreadStatus reads a thread's status.json.
 func (c Config) ReadThreadStatus(j *store.Job, t *store.Thread) *pi.Status {
 	return readStatus(c.ThreadDir(j, t))
@@ -138,21 +138,13 @@ const (
 	RetryResume   RetryPlan = "resume"
 )
 
-func PlanRetry(j *store.Job, live bool, st *pi.Status, conv pi.Conversation) RetryPlan {
-	if j.Archived() || j.State != "blocked" {
-		return RetryNone
-	}
-	return planRetry(live, st, conv)
-}
-
 // PlanThreadRetry reports whether RETRY has something to do for a thread
 // known to be waiting.
 func PlanThreadRetry(live bool, st *pi.Status, conv pi.Conversation) bool {
 	return planRetry(live, st, conv) != RetryNone
 }
 
-// planRetry is PlanRetry for a pi known to be waiting: what RETRY would do
-// for it.
+// planRetry is what RETRY would do for a pi known to be waiting.
 func planRetry(live bool, st *pi.Status, conv pi.Conversation) RetryPlan {
 	_, failed := conv.Failed()
 	if !live {

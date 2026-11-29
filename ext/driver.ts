@@ -155,7 +155,7 @@ const registerThreads = (pi: ExtensionAPI, jobDir: string, serve: string) => {
     label: "Driver threads",
     description:
       "The other threads of this Driver job — agents working alongside you on it, each in a tab of its own. " +
-      "action list names them with their states and which one you are; action history gives one thread's whole conversation (thread: its id; 0 is the job's first), " +
+      "action list names them with their states and which one you are; action history gives one thread's whole conversation (thread: its id), " +
       "every message, tool call and tool result — for when its final answers in the context Driver adds to the user's messages are not enough; " +
       "action rename names your own tab (name: a few words), only when the user has told you what this thread is for.",
     promptSnippet: "List this job's other threads, read one's full history when its final answers are not enough, or name your own tab once the user says what this thread is for",
@@ -163,7 +163,7 @@ const registerThreads = (pi: ExtensionAPI, jobDir: string, serve: string) => {
       type: "object",
       properties: {
         action: { type: "string", enum: ["list", "history", "rename"] },
-        thread: { type: "number", description: "history: the thread's id (0 = the job's first thread)" },
+        thread: { type: "number", description: "history: the thread's id" },
         name: { type: "string", description: "rename: your tab's new name, a few words for what the user said this thread is for" },
       },
       required: ["action"],

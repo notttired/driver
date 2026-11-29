@@ -5,13 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"driver/internal/jobs"
 	"driver/internal/pi"
-	"driver/internal/store"
 )
 
 // webConversation is GET /api/job/conversation (docs/API.md "Conversation"):
@@ -63,20 +62,8 @@ func newConversationCache() *conversationCache {
 	return &conversationCache{byKey: map[string]cachedConversation{}}
 }
 
-// get returns j's record. A job without a session file — not started, or
-// its file gone — has an empty one.
-func (c *conversationCache) get(j *store.Job) (*webConversation, error) {
-	hit, err := c.load(strconv.FormatInt(j.ID, 10), j.PiSession)
-	return hit.conv, err
-}
-
-func (c *conversationCache) record(j *store.Job) (pi.Conversation, error) {
-	hit, err := c.load(strconv.FormatInt(j.ID, 10), j.PiSession)
-	return hit.raw, err
-}
-
-// getOf and recordOf are get and record for any session file under a key
-// of its own — a thread's.
+// getOf is a tab's record under a key of its own; a tab without a session
+// file has an empty one. recordOf is the record behind it.
 func (c *conversationCache) getOf(key, path string) (*webConversation, error) {
 	hit, err := c.load(key, path)
 	return hit.conv, err
@@ -129,16 +116,16 @@ func (a *API) jobConversation(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, "conversation", err)
 		return
 	}
+	var conv *webConversation
 	t, err := a.threadParam(j, r)
-	if err != nil {
+	switch {
+	case err == nil:
+		conv, err = a.conversations.getOf(threadKey(j, t), t.PiSession)
+	case jobs.IsRefusal(err):
+		conv, err = a.conversations.getOf("", "")
+	default:
 		writeThreadFailure(w, err)
 		return
-	}
-	var conv *webConversation
-	if t != nil {
-		conv, err = a.conversations.getOf(threadKey(j, t), t.PiSession)
-	} else {
-		conv, err = a.conversations.get(j)
 	}
 	if err != nil {
 		writeFailure(w, "conversation", err)

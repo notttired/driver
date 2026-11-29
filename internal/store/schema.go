@@ -2,13 +2,27 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 )
 
 // migrations is the append-only list of schema steps; migrations[i] brings a
 // database at user_version i to i+1. Never edit a shipped step — append.
-var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11, schemaV12, schemaV13}
+var migrations = []migration{
+	sqlStep(schemaV1), sqlStep(schemaV2), sqlStep(schemaV3), sqlStep(schemaV4), sqlStep(schemaV5), sqlStep(schemaV6), sqlStep(schemaV7),
+	sqlStep(schemaV8), sqlStep(schemaV9), sqlStep(schemaV10), sqlStep(schemaV11), sqlStep(schemaV12), sqlStep(schemaV13), moveFirstPis,
+}
+
+type migration func(*sql.Tx) error
+
+func sqlStep(q string) migration {
+	return func(tx *sql.Tx) error {
+		_, err := tx.Exec(q)
+		return err
+	}
+}
 
 // schemaV1 creates the four tables the design calls for. Every column a Go
 // scan reads into a plain string/int64 is NOT NULL with a same-typed default;
@@ -146,7 +160,7 @@ func (s *Store) migrate() error {
 			tx.Rollback()
 			return fmt.Errorf("migration %d: read job id counter: %w", v+1, err)
 		}
-		if _, err := tx.Exec(migrations[v]); err != nil {
+		if err := migrations[v](tx); err != nil {
 			tx.Rollback()
 			return fmt.Errorf("apply migration %d: %w", v+1, err)
 		}
@@ -267,3 +281,137 @@ const schemaV13 = `
 ALTER TABLE jobs DROP COLUMN watching_at;
 DELETE FROM board_order WHERE "column" = 'watching';
 `
+
+func moveFirstPis(tx *sql.Tx) error {
+	type first struct {
+		id                                   int64
+		slug, name, state, session, tmux, as string
+		started, finished, attention         int64
+		archived                             bool
+	}
+	rows, err := tx.Query(`SELECT id, slug, name, state, pi_session, tmux, thread_name, started_at, finished_at, own_attention_at, archived_at IS NOT NULL
+		FROM jobs WHERE pi_session != '' AND state != ''`)
+	if err != nil {
+		return err
+	}
+	var firsts []first
+	for rows.Next() {
+		var f first
+		if err := rows.Scan(&f.id, &f.slug, &f.name, &f.state, &f.session, &f.tmux, &f.as, &f.started, &f.finished, &f.attention, &f.archived); err != nil {
+			rows.Close()
+			return err
+		}
+		firsts = append(firsts, f)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, f := range firsts {
+		open := !f.archived && (f.state == "ready" || f.state == "working" || f.state == "blocked")
+		name := f.as
+		if name == "" {
+			name = f.name
+		}
+		if name == "" {
+			name = f.slug
+		}
+		tmux, closedAt := f.tmux, int64(0)
+		if !open {
+			var last int64
+			if err := tx.QueryRow(`SELECT COALESCE(MAX(closed_at), 0) FROM threads WHERE job_id = ?`, f.id).Scan(&last); err != nil {
+				return err
+			}
+			tmux, closedAt = "", max(f.finished, last+1, 1)
+		}
+		res, err := tx.Exec(`INSERT INTO threads (job_id, name, pi_session, tmux, started_at, created_at, closed_at, attention_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			f.id, name, f.session, tmux, f.started, f.started, closedAt, f.attention)
+		if err != nil {
+			return err
+		}
+		tid, err := res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		job := strconv.FormatInt(f.id, 10)
+		for _, prefix := range []string{"scan:", "scan-pending:", "scan-mentions:"} {
+			if _, err := tx.Exec(`UPDATE kv SET key = ? WHERE key = ?`, prefix+job+"/t"+strconv.FormatInt(tid, 10), prefix+job); err != nil {
+				return err
+			}
+		}
+		order, found, err := kvIDs(tx, "tab-order:"+job)
+		if err != nil {
+			return err
+		}
+		if found {
+			order = swapID(order, 0, tid)
+		} else {
+			order = []int64{tid}
+			others, err := tx.Query(`SELECT id FROM threads WHERE job_id = ? AND id != ? ORDER BY id`, f.id, tid)
+			if err != nil {
+				return err
+			}
+			for others.Next() {
+				var id int64
+				if err := others.Scan(&id); err != nil {
+					others.Close()
+					return err
+				}
+				order = append(order, id)
+			}
+			others.Close()
+		}
+		if err := setKVIDs(tx, "tab-order:"+job, order); err != nil {
+			return err
+		}
+		if !open {
+			done, _, err := kvIDs(tx, "done-tabs:"+job)
+			if err != nil {
+				return err
+			}
+			if err := setKVIDs(tx, "done-tabs:"+job, append([]int64{tid}, done...)); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = tx.Exec(`UPDATE jobs SET pi_session = '', tmux = '', thread_name = '', own_attention_at = 0`)
+	return err
+}
+
+func kvIDs(tx *sql.Tx, key string) ([]int64, bool, error) {
+	var raw string
+	err := tx.QueryRow(`SELECT value FROM kv WHERE key = ?`, key).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	var ids []int64
+	_ = json.Unmarshal([]byte(raw), &ids)
+	return ids, true, nil
+}
+
+func setKVIDs(tx *sql.Tx, key string, ids []int64) error {
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, string(raw))
+	return err
+}
+
+func swapID(ids []int64, from, to int64) []int64 {
+	out := make([]int64, 0, len(ids)+1)
+	swapped := false
+	for _, id := range ids {
+		if id == from {
+			id, swapped = to, true
+		}
+		out = append(out, id)
+	}
+	if !swapped {
+		out = append([]int64{to}, out...)
+	}
+	return out
+}

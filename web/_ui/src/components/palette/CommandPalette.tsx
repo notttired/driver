@@ -7,7 +7,7 @@ import type { WebJob, WebLane } from "../../lib/types.ts";
 export interface PalettePick {
   /** the board key of the job to open */
   key: string;
-  /** the tab to open it on: a thread id, 0 for the job's own pi */
+  /** the tab to open it on: a thread id, 0 for the job's first */
   thread: number;
 }
 

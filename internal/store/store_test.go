@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -876,5 +877,96 @@ func TestThreads(t *testing.T) {
 	}
 	if got, _ := s.ListThreads(other.ID); len(got) != 0 {
 		t.Fatalf("cascade: %+v", got)
+	}
+}
+
+func TestMigrateV14(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v13.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmts := []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11, schemaV12, schemaV13, `PRAGMA user_version = 13`,
+		`INSERT INTO jobs (id, slug, name, state, pi_session, tmux, started_at, thread_name, own_attention_at) VALUES
+			(1, 'open', 'Open', 'working', '/j/open-1/session.jsonl', 'drv-open-1', 100, 'Topic I', 9),
+			(2, 'plain', '', 'blocked', '/j/plain-2/session.jsonl', 'drv-plain-2', 200, '', 0),
+			(3, 'shut', 'Shut', 'done', '/j/shut-3/session.jsonl', '', 300, '', 0),
+			(4, 'draft', '', '', '/j/draft-4/session.jsonl', '', 0, '', 0)`,
+		`UPDATE jobs SET finished_at = 350 WHERE id = 3`,
+		`INSERT INTO threads (id, job_id, name, pi_session, tmux, started_at, closed_at) VALUES
+			(10, 1, 'CI', '/j/open-1/t10/session.jsonl', 'drv-open-1-t10', 110, 0),
+			(11, 1, 'Docs', '/j/open-1/t11/session.jsonl', 'drv-open-1-t11', 120, 0),
+			(12, 3, 'Side', '/j/shut-3/t12/session.jsonl', '', 310, 351),
+			(13, 2, 'Old', '/j/plain-2/t13/session.jsonl', '', 210, 220)`,
+		`INSERT INTO kv VALUES ('tab-order:1', '[10,0,11]'), ('done-tabs:3', '[12]'),
+			('scan:1', '500'), ('scan-pending:1', '["c1"]'), ('scan-mentions:2', '40'), ('scan:1/t10', '70')`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	db.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	first := func(job int64) *Thread {
+		t.Helper()
+		all, err := s.ListThreads(job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var newest *Thread
+		for _, th := range all {
+			if newest == nil || th.ID > newest.ID {
+				newest = th
+			}
+		}
+		return newest
+	}
+	kv := func(key string) string {
+		v, _ := s.GetKV(key)
+		return v
+	}
+
+	open := first(1)
+	if open.Name != "Topic I" || open.PiSession != "/j/open-1/session.jsonl" || open.Tmux != "drv-open-1" || open.StartedAt != 100 || open.Closed() || open.AttentionAt != 9 {
+		t.Fatalf("an open job's first pi is an open thread, under its tab's name, in its live session: %+v", open)
+	}
+	if got, want := kv("tab-order:1"), fmt.Sprintf("[10,%d,11]", open.ID); got != want {
+		t.Fatalf("its tab keeps its place: %s, want %s", got, want)
+	}
+	if kv("scan:1/t"+strconv.FormatInt(open.ID, 10)) != "500" || kv("scan-pending:1/t"+strconv.FormatInt(open.ID, 10)) != `["c1"]` || kv("scan:1") != "" || kv("scan:1/t10") != "70" {
+		t.Fatal("the scanner's place in its session moves with it")
+	}
+
+	plain := first(2)
+	if plain.Name != "plain" || plain.Closed() {
+		t.Fatalf("a job with no name: the tab takes the slug: %+v", plain)
+	}
+	if got, want := kv("tab-order:2"), fmt.Sprintf("[%d,13]", plain.ID); got != want {
+		t.Fatalf("with no saved order the first pi stays first: %s, want %s", got, want)
+	}
+	if kv("scan-mentions:2/t"+strconv.FormatInt(plain.ID, 10)) != "40" {
+		t.Fatal("the mention backfill moves with it")
+	}
+
+	shut := first(3)
+	if !shut.Closed() || shut.ClosedAt < 352 || shut.Tmux != "" {
+		t.Fatalf("a done job's first pi is a closed thread, closed after the rest: %+v", shut)
+	}
+	if got, want := kv("done-tabs:3"), fmt.Sprintf("[%d,12]", shut.ID); got != want {
+		t.Fatalf("reactivate brings it back with the others: %s, want %s", got, want)
+	}
+
+	if all, _ := s.ListThreads(4); len(all) != 0 {
+		t.Fatalf("a cancelled draft has no pi to move: %+v", all)
+	}
+	var leftover int
+	s.db.QueryRow(`SELECT COUNT(*) FROM jobs WHERE pi_session != '' OR tmux != '' OR thread_name != '' OR own_attention_at != 0`).Scan(&leftover)
+	if leftover != 0 {
+		t.Fatalf("%d jobs still carry a pi", leftover)
 	}
 }
