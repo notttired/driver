@@ -9,7 +9,7 @@ import { BoardColumn } from "./Column.tsx";
 import { SortableColumns, useColumns } from "./DragProvider.tsx";
 import { JobCard } from "./JobCard.tsx";
 import { AddLane, LaneRemove, LaneTitle } from "./LaneControls.tsx";
-import { RetryAll } from "./RetryAll.tsx";
+import { RetryAll, type RetryTarget } from "./RetryAll.tsx";
 
 /** What a card can ask the app to do. Every write goes through the app's
  *  mutate so the board refreshes the same way whatever triggered it. */
@@ -19,7 +19,7 @@ export interface BoardActions {
   /** ⌘-click: open the job's directory in the editor (no overlay) */
   onOpenDir(slug: string): void;
   onOpenLink(slug: string, url: string): void;
-  onRetry(slugs: string[]): Promise<void>;
+  onRetry(targets: RetryTarget[]): Promise<void>;
   /** open the new-job row */
   onNewJob(): void;
   onUnarchive(slug: string): void;

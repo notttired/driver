@@ -81,7 +81,10 @@ usage, accounts, self-update) is left out on purpose.
   three retries), and a console logout kills every pi at once (dead panes,
   `exited`). Both are told apart from a job that finished and waits on you:
   such cards read `✗ <error>` or `✕ exited`, the BLOCKED head carries
-  `↻ retry N` for all of them, and the overlay a RETRY for one.
+  `↻ retry N` for all of them, and the overlay a RETRY for one. The head
+  counts tabs, not cards: every pi of the column's jobs whose tab is
+  `retryable`, each retried on its own (`/api/retry` for the job's own
+  pi, `/api/job/thread` `retry` for a thread).
 - Retry at start (2026-11-15): a shutdown or a logout kills every pi, and
   `driver serve` comes back at login to a board of `✕ exited` cards that sat
   there until each was retried by hand. Now the daemon retries them itself.

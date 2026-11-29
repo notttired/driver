@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { addLane, deleteJob, fetchBrowserContext, openJobDir, pasteIntoJob, pinJobLink, removeLane, renameLane, retryJob, unarchiveJob } from "./api/client.ts";
+import { addLane, deleteJob, fetchBrowserContext, openJobDir, pasteIntoJob, pinJobLink, removeLane, renameLane, retryJob, retryThread, unarchiveJob } from "./api/client.ts";
 import { BoardView, type BoardActions } from "./components/board/BoardView.tsx";
 import { DragProvider } from "./components/board/DragProvider.tsx";
 import { GhostJobCard } from "./components/board/JobCard.tsx";
@@ -52,11 +52,11 @@ export function App() {
       onOpenLink: (slug, url) => {
         void mutate(() => pinJobLink(slug, url));
       },
-      onRetry: async (slugs) => {
+      onRetry: async (targets) => {
         await Promise.all(
-          slugs.map(async (slug) => {
-            const err = await mutate(() => retryJob(slug));
-            if (err) showToast(`${slug}: ${err.message}`);
+          targets.map(async ({ slug, thread, name }) => {
+            const err = await mutate(() => (thread ? retryThread(slug, thread) : retryJob(slug)));
+            if (err) showToast(`${name}: ${err.message}`);
           }),
         );
       },

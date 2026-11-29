@@ -2,22 +2,32 @@ import { useState } from "react";
 
 import type { WebJob } from "../../lib/types.ts";
 
-export function RetryAll({ jobs, onRetry }: { jobs: WebJob[]; onRetry: (slugs: string[]) => Promise<void> }) {
+export interface RetryTarget {
+  slug: string;
+  thread: number;
+  name: string;
+}
+
+export function RetryAll({ jobs, onRetry }: { jobs: WebJob[]; onRetry: (targets: RetryTarget[]) => Promise<void> }) {
   const [busy, setBusy] = useState(false);
-  const slugs = jobs.filter((j) => j.retryable).map((j) => j.slug);
-  if (!slugs.length) return null;
+  const targets = jobs.flatMap((j) =>
+    (j.threads ?? [{ id: 0, name: j.name || j.slug, live: j.live, retryable: j.retryable }])
+      .filter((t) => t.retryable)
+      .map((t) => ({ slug: j.slug, thread: t.id, name: t.id ? `${j.slug} · ${t.name}` : j.slug })),
+  );
+  if (!targets.length) return null;
   return (
     <button
       className="btn ghost col-retry"
       id="retry-all"
       disabled={busy}
-      title="start again every job here whose pi exited or gave up on its last turn"
+      title="start again every pi here, in any tab, that exited or gave up on its last turn"
       onClick={() => {
         setBusy(true);
-        void onRetry(slugs).finally(() => setBusy(false));
+        void onRetry(targets).finally(() => setBusy(false));
       }}
     >
-      ↻ retry {slugs.length}
+      ↻ retry {targets.length}
     </button>
   );
 }

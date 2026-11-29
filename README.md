@@ -205,9 +205,11 @@ clean them up when you like.
 
 **Retry** is for blocked jobs that did not stop for you: a dropped network
 leaves pi up on a failed turn (the card reads `✗ Connection error` and the
-like), a logout kills pi (`✕ exited`). `↻ retry N` in the BLOCKED head (or
-RETRY in the overlay) types `continue` into the first kind and starts pi again
-on its conversation for the second, continuing it when it died mid-turn. Jobs
+like), a logout kills pi (`✕ exited`). `↻ retry N` in the BLOCKED head
+counts every pi there that needs it, in any tab, and retries them all; RETRY
+in the overlay retries the tab you are on. Retry types `continue` into the
+first kind and starts pi again on its conversation for the second,
+continuing it when it died mid-turn. Jobs
 that finished and wait on you are left alone. When driver starts — at login,
 after a shutdown or a logout took every pi with it — it retries each job whose
 pi is gone by itself; a pi you quit while driver runs stays quit.

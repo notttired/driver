@@ -284,18 +284,29 @@ describe("BoardView (DOM smoke test)", () => {
     expect(document.getElementById("job-overlay")!).toHaveAttribute("hidden");
   });
 
-  it("retries every blocked job that failed or exited from the BLOCKED head, and one from its overlay", async () => {
+  it("retries every pi in BLOCKED that failed or exited, threads too, from the BLOCKED head, and one from its overlay", async () => {
     const board = fixtureBoard();
     board.jobs.push(
       makeJob({ slug: "net-flake", state: "blocked", live: true, pi: { state: "idle", error: "Connection error.", ts: NOW - 50 }, retryable: true }),
       makeJob({ slug: "logged-out", state: "blocked", pi: { state: "exited", reason: "exited", ts: NOW - 900 }, retryable: true }),
+      makeJob({
+        slug: "threaded-flake",
+        state: "blocked",
+        live: true,
+        pi: { state: "idle", reason: "idle", ts: NOW - 60 },
+        threads: [
+          { id: 0, name: "threaded-flake", live: true, pi: { state: "idle", reason: "idle", ts: NOW - 60 } },
+          { id: 5, name: "CI", live: false, pi: { state: "exited", reason: "exited", ts: NOW - 900 }, retryable: true },
+        ],
+      }),
     );
     installFetch(board);
     render(<App />);
     const blocked = await waitFor(() => document.querySelector<HTMLElement>('.col[data-col="blocked"]')!);
     expect(await within(blocked).findByText("✗ Connection error")).toBeInTheDocument();
-    fireEvent.click(within(blocked).getByRole("button", { name: "↻ retry 2" }));
+    fireEvent.click(within(blocked).getByRole("button", { name: "↻ retry 3" }));
     await waitFor(() => expect(bodies.filter((b) => b.path === "/api/retry").map((b) => b.slug).sort()).toEqual(["logged-out", "net-flake"]));
+    await waitFor(() => expect(bodies.filter((b) => b.path === "/api/job/thread")).toEqual([{ path: "/api/job/thread", slug: "threaded-flake", op: "retry", id: 5 }]));
 
     fireEvent.click(within(blocked).getByText("net-flake").closest(".card")!);
     const overlay = document.getElementById("job-overlay")!;
