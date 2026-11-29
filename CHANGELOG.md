@@ -8,6 +8,12 @@ behind each, [docs/API.md](docs/API.md) the wire contract.
 
 ## 2026-11-29
 
+- **Every pi is a tab, the first included** (`fa47f07`, schema v14). The job
+  no longer holds a pi of its own: START opens the first tab, and every tab
+  is stored, run and acted on the same way, so the first can be renamed,
+  moved, closed and brought back like the rest. Your open panes carry on
+  under their tmux sessions; the database moves each job's first pi into
+  its tabs on the first start. The palette lists every tab.
 - **The first tab is a tab like any other** (`5953566`). Double-click renames it,
   and STOP in the overlay stops the tab in view. Dragging a card to BLOCKED
   stops every working tab, reactivate brings back every tab that was open at
