@@ -160,9 +160,9 @@ usage, accounts, self-update) is left out on purpose.
   so the key reaches the page instead of closing the window — which the
   traffic light still does. ✕ closes a thread's pi; the row and its conversation stay
   (what it said is still part of the job: the tab goes, the record remains
-  readable). DONE closes every thread, CANCEL drops them; the job's own pi
-  is the one fork, reactivate and rename work on, and a job fork
-  copies the job's own pi only. The daemon follows a thread's session file,
+  readable). DONE closes every thread, CANCEL drops them. Every tab is
+  alike to the operator ("Every tab alike" below), though the job row still
+  stores the first. The daemon follows a thread's session file,
   scans it for links (scan key `<job id>/t<thread id>`) and brings it back
   at start as it does the job's. v10 adds `threads`.
 - Threads: shared context (2026-11-17). The threads hear each other, at the
@@ -215,6 +215,22 @@ usage, accounts, self-update) is left out on purpose.
   own pi names the first tab: `jobs.thread_name`, the name a thread brings
   when it takes the first tab's place (`OwnName`, `OwnPiName`), so the
   card keeps the job's name and a fresh start clears the tab's.
+- Every tab alike (2026-11-29). The job row still carries one pi (the
+  first tab: `pi_session`, `tmux`, `thread_name`), but nothing the
+  operator does treats it apart. The per-tab verbs take it as tab 0
+  (`/api/job/thread` stop, retry, rename and close; in the service a nil
+  thread is the job's own, as `tabAction` has it). The job-level verbs act
+  on every tab: the card's stop (`/api/stop`, the working → blocked drag)
+  sends Escape to every tab that reads working (`workingTabs`); DONE
+  records the tabs it closes (kv `done-tabs:<job id>`) and reactivate
+  reopens them as ⌘⇧T does (`reopen`); a fork copies every open tab — a
+  whole copy of each conversation, as the job fork always made (`addThread`
+  with `pi.ForkSession`), its pi started, names and order kept, the first
+  tab's name too — and a done job's fork copies the tabs DONE recorded as
+  closed tabs recorded for its own reactivate. Moving every pi into
+  `threads` was weighed and left: it changes nothing the operator sees,
+  and the tab order, ⌘⇧T and the promotion on close already treat the
+  first tab's id as a tab.
 - Tab rings (2026-11-23). The card's ring comes on only when the whole
   card turns blocked, so a thread that stopped while another worked left
   nothing on the board. Each tab now has a ring of its own

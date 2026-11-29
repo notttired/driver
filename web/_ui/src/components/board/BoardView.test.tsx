@@ -372,6 +372,15 @@ describe("BoardView (DOM smoke test)", () => {
     expect(overlay).not.toHaveAttribute("hidden");
   });
 
+  it("STOP in the overlay stops the tab in view, the first one as any other", async () => {
+    render(<App />);
+    fireEvent.click((await screen.findByText("search-reindex")).closest(".card")!);
+    const overlay = document.getElementById("job-overlay")!;
+    fireEvent.click(await within(overlay).findByRole("button", { name: /STOP/ }));
+    await waitFor(() => expect(bodies.filter((b) => b.path === "/api/job/thread")).toEqual([{ path: "/api/job/thread", slug: "search-reindex", op: "stop", id: 0 }]));
+    expect(bodies.some((b) => b.path === "/api/stop")).toBe(false);
+  });
+
   it("remembers the tab you were on per job, and opens there next time", async () => {
     const board = fixtureBoard();
     const NOW2 = Math.floor(Date.now() / 1000);

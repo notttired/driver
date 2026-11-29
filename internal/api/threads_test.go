@@ -156,6 +156,15 @@ func TestThreads(t *testing.T) {
 	if code, out := post("/api/job/thread", `{"slug":"multi","op":"rename","id":`+jsonInt(id)+`,"name":"CI and more"}`); code != http.StatusOK {
 		t.Fatalf("rename: %d %v", code, out)
 	}
+	if code, out := post("/api/job/thread", `{"slug":"multi","op":"rename","id":0,"name":"Topic I"}`); code != http.StatusOK {
+		t.Fatalf("rename the first tab: %d %v", code, out)
+	}
+	if get("/api/board", &b); b.Jobs[0].Threads[0].Name != "Topic I" || b.Jobs[0].Name != "Multi" {
+		t.Fatalf("the first tab renamed, the card not: %+v %+v", b.Jobs[0].Name, b.Jobs[0].Threads)
+	}
+	if code, out := post("/api/job/thread", `{"slug":"multi","op":"stop","id":0}`); code != http.StatusOK {
+		t.Fatalf("stop the first tab: %d %v", code, out)
+	}
 	if code, out := post("/api/job/thread", `{"slug":"multi","op":"stop","id":`+jsonInt(id)+`}`); code != http.StatusOK {
 		t.Fatalf("stop: %d %v", code, out)
 	}

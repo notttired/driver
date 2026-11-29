@@ -133,20 +133,14 @@ func (a *API) jobThread(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
-	if req.ID == 0 && req.Op == "close" {
-		if err := a.Svc.CloseOwnThread(j); err != nil {
-			log.Printf("thread close %s (own): refused: %v", j.Slug, err)
+	var t *store.Thread
+	name := jobs.OwnName(j)
+	if req.ID != 0 {
+		if t, err = a.Svc.LookupThread(j, req.ID); err != nil {
 			writeThreadFailure(w, err)
 			return
 		}
-		log.Printf("thread close %s (own): the next thread is the job's pi now", j.Slug)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-		return
-	}
-	t, err := a.Svc.LookupThread(j, req.ID)
-	if err != nil {
-		writeThreadFailure(w, err)
-		return
+		name = t.Name
 	}
 	switch req.Op {
 	case "close":
@@ -162,11 +156,11 @@ func (a *API) jobThread(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		log.Printf("thread %s %s %q: refused: %v", req.Op, j.Slug, t.Name, err)
+		log.Printf("thread %s %s %q: refused: %v", req.Op, j.Slug, name, err)
 		writeThreadFailure(w, err)
 		return
 	}
-	log.Printf("thread %s %s %q", req.Op, j.Slug, t.Name)
+	log.Printf("thread %s %s %q", req.Op, j.Slug, name)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

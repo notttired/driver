@@ -117,9 +117,9 @@ directory in VS Code — the window that already has it, else a new one.
 message. *working* — pi is running. *blocked* — pi wants you: it went idle,
 asked a question (dialog), was interrupted, or exited. Open the card and answer
 in the pane; the board follows pi's state on its own. Drags: working → blocked
-sends Escape (stop the current task); blocked → working just opens the card;
+sends Escape to every working tab (stop the current task); blocked → working just opens the card;
 blocked → done ends the job (kills the tmux session); done → working or blocked
-**reactivates** (pi resumes the job's session file, the one it was last writing); done → the archive drawer
+**reactivates** (each tab that was open at DONE comes back, its pi resuming the session file it was last writing); done → the archive drawer
 under DONE archives it. The overlay's buttons do the same: start · stop · done ·
 cancel (close pi; the job goes back to not started) · reactivate · archive. A
 done job left alone for a day moves to the archive by itself (unarchiving one
@@ -180,7 +180,7 @@ thread takes its place as the job's own pi; the last tab always stays.
 **⌘⇧T** brings the tab closed last back, with its conversation and in
 the slot it had; press it again for the one closed before. Drag a tab
 to move it — any tab, the first too; the order is kept with the job. A
-double-click renames a thread. A thread also names itself once you tell it
+double-click renames a tab, the first as any other. A thread also names itself once you tell it
 what it is for ("you're the thread for topic E"): its tab and pi's footer
 turn into a few words for that purpose. It never names itself on a guess or
 from the task you give it. The first tab names itself the same way; the
@@ -250,9 +250,11 @@ same link, and every page of a GitHub or Delta pull request (its files,
 changes, a commit) is the pull request.
 Rename (the name on the card; the slug follows), recolour and **fork** cards
 from the overlay: a fork is a copy — conversation, notes, links, directory,
-model — under the name you give it, placed beside the original in its column;
-an open job's fork gets its own pi, resumed on the copied conversation, and a
-done job's fork is done until you reactivate it. ⌘K, from anywhere (a job's
+model, and every open tab — under the name you give it, placed beside the
+original in its column; an open job's fork gets a pi for each tab, resumed on
+its copied conversation, in the same order and under the same names, and a
+done job's fork is done until you reactivate it, which brings back the tabs
+the original had open at DONE. ⌘K, from anywhere (a job's
 overlay too), opens the palette: every pane on the board — each job and each
 of its threads, archived jobs last — with its column and status, narrowing as
 you type to what the words are found in (names, slugs, directories, columns,

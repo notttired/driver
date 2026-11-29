@@ -221,6 +221,7 @@ func (s *Service) Reactivate(j *store.Job) error {
 	if _, err := s.Store.AppendToColumn("working", j.ID); err != nil {
 		log.Printf("reactivate %s: board order: %v", j.Slug, err)
 	}
+	s.reopenDoneTabs(j)
 	return nil
 }
 
@@ -283,6 +284,39 @@ func (s *Service) ask(j *store.Job, t *store.Thread, prompt string) error {
 // resumeFile is the session file pi resumes: the one it was last writing —
 // the launch's session.jsonl, or the one it moved to (a /fork or /new inside
 // pi, followed by the tick).
+func (s *Service) forkedTabs(j *store.Job, open bool) ([]*store.Thread, error) {
+	if !open {
+		return s.doneTabs(j), nil
+	}
+	return s.OpenThreads(j)
+}
+
+func (s *Service) copyTabs(j, fork *store.Job, tabs []*store.Thread, piBin string) error {
+	ids := []int64{0}
+	copies := map[int64]int64{0: 0}
+	var closed []int64
+	for _, t := range tabs {
+		c, err := s.addThread(fork, t.PiSession, t.Name, pi.ForkSession, piBin)
+		if err != nil {
+			return err
+		}
+		ids = append(ids, t.ID)
+		copies[t.ID] = c.ID
+		closed = append(closed, c.ID)
+	}
+	order := []int64{}
+	for _, id := range s.TabOrder(j, ids) {
+		order = append(order, copies[id])
+	}
+	if err := s.SetTabOrder(fork, order); err != nil {
+		return err
+	}
+	if piBin == "" {
+		return s.setDoneTabs(fork, closed)
+	}
+	return nil
+}
+
 func resumeFile(j *store.Job, jobDir string) string {
 	if fi, err := os.Stat(j.PiSession); j.PiSession != "" && err == nil && fi.Mode().IsRegular() {
 		return j.PiSession
@@ -365,12 +399,17 @@ func (s *Service) Stop(j *store.Job) error {
 	if j.Archived() || (j.State != "working" && j.State != "blocked") {
 		return Refuse("job %s is not working or blocked", j.Slug)
 	}
-	sess := SessionName(j)
-	if !s.Tmux.HasSession(sess) || s.Tmux.PaneDead(sess) {
-		return Refuse("job %s has no live session", j.Slug)
+	tabs, err := s.workingTabs(j)
+	if err != nil {
+		return err
 	}
-	if err := s.Tmux.SendEscape(sess); err != nil {
-		return Refuse("%v", err)
+	if len(tabs) == 0 {
+		return Refuse("job %s has no working tab", j.Slug)
+	}
+	for _, t := range tabs {
+		if err := s.StopThread(j, t); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -385,6 +424,9 @@ func (s *Service) Done(j *store.Job) error {
 		return Refuse("job %s is %s", j.Slug, stage(j))
 	}
 	if err := s.killIfPresent(j); err != nil {
+		return err
+	}
+	if err := s.recordDoneTabs(j); err != nil {
 		return err
 	}
 	if err := s.closeThreads(j); err != nil {
@@ -615,6 +657,10 @@ func (s *Service) Fork(j *store.Job, to, name string) (*store.Job, error) {
 		}
 	}
 	fork := &store.Job{Slug: to, Name: name, Dir: j.Dir, Model: j.Model, Color: j.Color, Spec: j.Spec, Notes: j.Notes, LaneID: j.LaneID}
+	tabs, err := s.forkedTabs(j, launch)
+	if err != nil {
+		return nil, err
+	}
 	if _, err := s.Store.CreateJob(fork); err != nil {
 		if errors.Is(err, store.ErrSlugTaken) {
 			return nil, Refuse("slug %q is taken", to)
@@ -643,6 +689,10 @@ func (s *Service) Fork(j *store.Job, to, name string) (*store.Job, error) {
 		return undo(err)
 	}
 	fields := map[string]any{}
+	if j.ThreadName != "" {
+		fork.ThreadName = j.ThreadName
+		fields["thread_name"] = j.ThreadName
+	}
 	sessionFile := ""
 	if j.PiSession != "" {
 		if fi, err := os.Stat(j.PiSession); err == nil && fi.Mode().IsRegular() {
@@ -693,6 +743,10 @@ func (s *Service) Fork(j *store.Job, to, name string) (*store.Job, error) {
 		if _, err := s.Store.UpdateJobFields(fork.ID, fork.Rev, fields); err != nil {
 			return undo(mapStoreErr(err))
 		}
+	}
+	if err := s.copyTabs(j, fork, tabs, piBin); err != nil {
+		_ = s.dropThreads(fork)
+		return undo(err)
 	}
 	if err := s.placeAfter(BoardColumn(j), j.ID, fork.ID); err != nil {
 		// the fork exists and is in the right column; only its place in it is lost

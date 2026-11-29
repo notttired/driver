@@ -844,3 +844,161 @@ func TestCloseOwnThread(t *testing.T) {
 		t.Fatalf("after a restart: %+v", j)
 	}
 }
+
+func TestTabsAlike(t *testing.T) {
+	svc, st, work := threadsFixture(t)
+	j, err := svc.Create("multi", "Multi", work, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Submit(j); err != nil {
+		t.Fatal(err)
+	}
+	j, _ = st.GetJobBySlug("multi")
+	jobDir := filepath.Dir(j.PiSession)
+	waitFor(t, "pi to start", func() bool { return readFile(filepath.Join(jobDir, "argv")) != "" })
+	os.WriteFile(j.PiSession, []byte(threadHeader+threadUser+threadAnswer), 0o644)
+	status := func(dir, state string) {
+		os.WriteFile(filepath.Join(dir, "status.json"), []byte(`{"state":"`+state+`"}`), 0o644)
+	}
+	status(jobDir, "working")
+	if _, err := st.UpdateJobFields(j.ID, j.Rev, map[string]any{"state": "working"}); err != nil {
+		t.Fatal(err)
+	}
+	j, _ = st.GetJobBySlug("multi")
+	open := func(name, state string) *store.Thread {
+		t.Helper()
+		th, err := svc.OpenThread(j, 0, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Dir(th.PiSession)
+		waitFor(t, name+"'s pi to start", func() bool { return readFile(filepath.Join(dir, "argv")) != "" })
+		status(dir, state)
+		return th
+	}
+	ci, docs, old := open("CI", "working"), open("Docs", "idle"), open("Old", "idle")
+	pane := func(sess string) string {
+		out, _ := svc.Tmux.run("capture-pane", "-p", "-t", "="+sess+":")
+		return out
+	}
+
+	// the card's stop: Escape into every working tab, the first among them
+	if err := svc.Stop(j); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "Escape in the working tabs", func() bool {
+		return strings.Contains(pane(SessionName(j)), "^[") && strings.Contains(pane(ThreadSessionName(j, ci)), "^[")
+	})
+	if strings.Contains(pane(ThreadSessionName(j, docs)), "^[") {
+		t.Fatal("a tab that waits on you is left alone")
+	}
+	status(jobDir, "idle")
+	status(filepath.Dir(ci.PiSession), "idle")
+	if err := svc.Stop(j); !IsRefusal(err) {
+		t.Fatalf("nothing working: %v", err)
+	}
+
+	// the first tab's own verbs are a tab's: stop, rename, close
+	if err := svc.StopThread(j, nil); err != nil {
+		t.Fatalf("stop the first tab: %v", err)
+	}
+	if err := svc.RenameThread(j, nil, " Topic  I "); err != nil {
+		t.Fatal(err)
+	}
+	j, _ = st.GetJobBySlug("multi")
+	if OwnName(j) != "Topic I" || j.DisplayName() != "Multi" {
+		t.Fatalf("rename the first tab: tab %q, card %q", OwnName(j), j.DisplayName())
+	}
+	if err := svc.CloseThread(j, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SetTabOrder(j, []int64{ci.ID, 0, docs.ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	// a fork copies every open tab: names, conversations, pis, order
+	os.WriteFile(ci.PiSession, []byte(threadHeader+threadUser+`{"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant","content":[{"type":"text","text":"CI green."}],"stopReason":"stop"}}`+"\n"), 0o644)
+	fork, err := svc.Fork(j, "multi-fork", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tabsOf := func(job *store.Job) (names []string, order []int64, byName map[string]*store.Thread) {
+		t.Helper()
+		job, _ = st.GetJobByID(job.ID)
+		threads, err := svc.OpenThreads(job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		byName = map[string]*store.Thread{}
+		ids := []int64{0}
+		for _, th := range threads {
+			byName[th.Name] = th
+			ids = append(ids, th.ID)
+		}
+		order = svc.TabOrder(job, ids)
+		for _, id := range order {
+			if id == 0 {
+				names = append(names, OwnName(job))
+			} else {
+				for _, th := range threads {
+					if th.ID == id {
+						names = append(names, th.Name)
+					}
+				}
+			}
+		}
+		return names, order, byName
+	}
+	if names, _, byName := tabsOf(fork); strings.Join(names, ",") != "CI,Topic I,Docs" {
+		t.Fatalf("the fork's tabs: %v", names)
+	} else {
+		fci := byName["CI"]
+		if fci.JobID != fork.ID || fci.PiSession == ci.PiSession || !strings.Contains(readFile(fci.PiSession), "CI green.") {
+			t.Fatalf("the fork's CI tab has a copy of CI's conversation: %+v", fci)
+		}
+		waitFor(t, "the fork's tabs' pis to start", func() bool {
+			return readFile(filepath.Join(filepath.Dir(fci.PiSession), "argv")) != "" && readFile(filepath.Join(filepath.Dir(byName["Docs"].PiSession), "argv")) != ""
+		})
+	}
+
+	// DONE, then reactivate: every tab that was open comes back, in its place
+	if err := svc.Done(j); err != nil {
+		t.Fatal(err)
+	}
+	j, _ = st.GetJobBySlug("multi")
+	if open, _ := svc.OpenThreads(j); len(open) != 0 {
+		t.Fatalf("done closes every tab: %+v", open)
+	}
+	done, err := svc.Fork(j, "done-fork", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(filepath.Join(filepath.Dir(ci.PiSession), "argv"))
+	if err := svc.Reactivate(j); err != nil {
+		t.Fatal(err)
+	}
+	if names, _, byName := tabsOf(j); strings.Join(names, ",") != "CI,Topic I,Docs" {
+		t.Fatalf("reactivated tabs: %v", names)
+	} else if byName["CI"].ID != ci.ID {
+		t.Fatalf("CI comes back as itself: %+v", byName["CI"])
+	}
+	waitFor(t, "CI's pi to come back", func() bool { return readFile(filepath.Join(filepath.Dir(ci.PiSession), "argv")) != "" })
+	if one, _ := st.GetThread(old.ID); !one.Closed() {
+		t.Fatal("a tab closed before DONE stays closed")
+	}
+
+	// a done job's fork is done, and carries the tabs reactivate brings back
+	done, _ = st.GetJobByID(done.ID)
+	if done.State != "done" {
+		t.Fatalf("a done job's fork is done: %+v", done)
+	}
+	if err := svc.Reactivate(done); err != nil {
+		t.Fatal(err)
+	}
+	if names, _, byName := tabsOf(done); strings.Join(names, ",") != "CI,Topic I,Docs" {
+		t.Fatalf("a done job's fork, reactivated: %v", names)
+	} else if !strings.Contains(readFile(byName["CI"].PiSession), "CI green.") {
+		t.Fatal("with copies of their conversations")
+	}
+}

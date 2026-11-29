@@ -17,7 +17,6 @@ import {
   reviewJob,
   seenJob,
   setJobColor,
-  stopJob,
   stopThread,
   unarchiveJob,
   watchJob,
@@ -361,7 +360,7 @@ function JobPanel({
                 }),
               ]
             : []),
-          b("stop", "■ STOP", () => (cur.id ? stopThread(slug, cur.id) : stopJob(slug)), {
+          b("stop", "■ STOP", () => stopThread(slug, cur.id), {
             disabled: !live,
             title: "send Escape to this tab's pane — interrupt what its pi is doing",
           }),

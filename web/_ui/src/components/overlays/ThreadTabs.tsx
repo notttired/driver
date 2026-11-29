@@ -240,10 +240,10 @@ export function ThreadTabs({ slug, threads, current, onSelect, onChanged, onToas
                       type="button"
                       className={"thread-tab" + (selected ? " selected" : "") + (t.live ? "" : " dead") + (t.attention ? " attention" : "") + (tab.dragging ? " dragging" : "")}
                       aria-selected={selected}
-                      title={`${t.name} — ${tok.text}${tok.detail ? ` ${tok.detail}` : ""}${t.attention ? ", stopped since you last looked at it" : ""}${t.id ? "\ndouble-click to rename" : ""}${threads.length > 1 ? " · drag to move · ✕ or ⌘W closes its pi (⌘⇧T brings it back)\n⌘⇧] / ⌘⇧[ next / previous tab" : ""}`}
+                      title={`${t.name} — ${tok.text}${tok.detail ? ` ${tok.detail}` : ""}${t.attention ? ", stopped since you last looked at it" : ""}\ndouble-click to rename${threads.length > 1 ? " · drag to move · ✕ or ⌘W closes its pi (⌘⇧T brings it back)\n⌘⇧] / ⌘⇧[ next / previous tab" : ""}`}
                       onClick={() => onSelect(t.id)}
                       onDoubleClick={() => {
-                        if (t.id) setRenaming({ id: t.id, value: t.name });
+                        setRenaming({ id: t.id, value: t.name });
                       }}
                     >
                       <span className={`thread-dot status-${tok.variant}`} aria-hidden="true" />

@@ -105,6 +105,10 @@ func (s *Service) OpenThread(j *store.Job, from int64, name string) (*store.Thre
 		}
 		src = ft.PiSession
 	}
+	return s.addThread(j, src, name, pi.ForkSessionFinished, piBin)
+}
+
+func (s *Service) addThread(j *store.Job, src, name string, copySession func(src, dst string, now time.Time) error, piBin string) (*store.Thread, error) {
 	t := &store.Thread{JobID: j.ID, Name: name}
 	if _, err := s.Store.CreateThread(t); err != nil {
 		return nil, err
@@ -127,7 +131,7 @@ func (s *Service) OpenThread(j *store.Job, from int64, name string) (*store.Thre
 	}
 	sessionFile := filepath.Join(tdir, "session.jsonl")
 	if fi, err := os.Stat(src); err == nil && fi.Mode().IsRegular() {
-		if err := pi.ForkSessionFinished(src, sessionFile, time.Now()); err != nil {
+		if err := copySession(src, sessionFile, time.Now()); err != nil {
 			return undo(err)
 		}
 		// the copied conversation's links are the job's already: the
@@ -135,6 +139,16 @@ func (s *Service) OpenThread(j *store.Job, from int64, name string) (*store.Thre
 		if fi, err := os.Stat(sessionFile); err == nil {
 			_ = s.Store.SetKV(scanOffsetKey(threadKey(j, t)), strconv.FormatInt(fi.Size(), 10))
 		}
+	}
+	if piBin == "" {
+		at, err := s.closeStamp(j)
+		if err == nil {
+			err = s.Store.UpdateThreadFields(t.ID, map[string]any{"pi_session": sessionFile, "closed_at": at})
+		}
+		if err != nil {
+			return undo(err)
+		}
+		return s.Store.GetThread(t.ID)
 	}
 	sess = ThreadSessionName(j, t)
 	if err := s.clearStaleSession(sess); err != nil {
@@ -154,6 +168,9 @@ func (s *Service) OpenThread(j *store.Job, from int64, name string) (*store.Thre
 // CloseThread ends a thread's pi (its tmux session is killed); the thread
 // and its conversation stay with the job.
 func (s *Service) CloseThread(j *store.Job, t *store.Thread) error {
+	if t == nil {
+		return s.CloseOwnThread(j)
+	}
 	if cur, err := s.Store.GetThread(t.ID); err != nil {
 		return err
 	} else if cur.Closed() {
@@ -206,13 +223,86 @@ func (s *Service) RestoreThread(j *store.Job) (*store.Thread, error) {
 	if last == nil {
 		return nil, Refuse("job %s has no closed tab to bring back", j.Slug)
 	}
-	if err := s.restartThread(j, last, false); err != nil {
-		return nil, err
-	}
-	if err := s.Store.UpdateThreadFields(last.ID, map[string]any{"closed_at": int64(0), "attention_at": int64(0)}); err != nil {
+	if err := s.reopen(j, last); err != nil {
 		return nil, err
 	}
 	return s.Store.GetThread(last.ID)
+}
+
+func (s *Service) reopen(j *store.Job, t *store.Thread) error {
+	if err := s.restartThread(j, t, false); err != nil {
+		return err
+	}
+	return s.Store.UpdateThreadFields(t.ID, map[string]any{"closed_at": int64(0), "attention_at": int64(0)})
+}
+
+func doneTabsKey(j *store.Job) string {
+	return "done-tabs:" + strconv.FormatInt(j.ID, 10)
+}
+
+func (s *Service) recordDoneTabs(j *store.Job) error {
+	threads, err := s.OpenThreads(j)
+	if err != nil {
+		return err
+	}
+	ids := make([]int64, 0, len(threads))
+	for _, t := range threads {
+		ids = append(ids, t.ID)
+	}
+	return s.setDoneTabs(j, ids)
+}
+
+func (s *Service) setDoneTabs(j *store.Job, ids []int64) error {
+	if len(ids) == 0 {
+		return s.Store.DeleteKV(doneTabsKey(j))
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	return s.Store.SetKV(doneTabsKey(j), string(raw))
+}
+
+func (s *Service) doneTabs(j *store.Job) []*store.Thread {
+	var ids []int64
+	if raw, err := s.Store.GetKV(doneTabsKey(j)); err == nil {
+		_ = json.Unmarshal([]byte(raw), &ids)
+	}
+	out := []*store.Thread{}
+	for _, id := range ids {
+		if t, err := s.LookupThread(j, id); err == nil && t.Closed() {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func (s *Service) reopenDoneTabs(j *store.Job) {
+	for _, t := range s.doneTabs(j) {
+		if err := s.reopen(j, t); err != nil {
+			log.Printf("reactivate %s: tab %q not reopened: %v", j.Slug, t.Name, err)
+		}
+	}
+	_ = s.Store.DeleteKV(doneTabsKey(j))
+}
+
+func (s *Service) workingTabs(j *store.Job) ([]*store.Thread, error) {
+	threads, err := s.OpenThreads(j)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().Unix()
+	live := func(sess string) bool { return s.Tmux.HasSession(sess) && !s.Tmux.PaneDead(sess) }
+	var out []*store.Thread
+	if Observe(j, live(SessionName(j)), s.Cfg.ReadStatus(j), now).State == "working" {
+		out = append(out, nil)
+	}
+	for _, t := range threads {
+		if ObserveThread(j.State, t.StartedAt, live(ThreadSessionName(j, t)), s.Cfg.ReadThreadStatus(j, t), now).State == "working" {
+			out = append(out, t)
+		}
+	}
+	return out, nil
 }
 
 func tabOrderKey(j *store.Job) string {
@@ -343,9 +433,12 @@ func (s *Service) moveScanKeys(from, to string) {
 
 // StopThread sends Escape to the thread's pane.
 func (s *Service) StopThread(j *store.Job, t *store.Thread) error {
-	sess := ThreadSessionName(j, t)
-	if t.Closed() || !s.Tmux.HasSession(sess) || s.Tmux.PaneDead(sess) {
-		return Refuse("thread %q has no live session", t.Name)
+	sess, who := SessionName(j), "job "+j.Slug
+	if t != nil {
+		sess, who = ThreadSessionName(j, t), "thread "+strconv.Quote(t.Name)
+	}
+	if (t != nil && t.Closed()) || !s.Tmux.HasSession(sess) || s.Tmux.PaneDead(sess) {
+		return Refuse("%s has no live session", who)
 	}
 	if err := s.Tmux.SendEscape(sess); err != nil {
 		return Refuse("%v", err)
@@ -355,6 +448,9 @@ func (s *Service) StopThread(j *store.Job, t *store.Thread) error {
 
 // RenameThread gives the thread a new name (its tab).
 func (s *Service) RenameThread(j *store.Job, t *store.Thread, name string) error {
+	if t == nil {
+		return s.RenameOwnThread(j, name)
+	}
 	name, err := CleanThreadName(name)
 	if err != nil {
 		return err
@@ -375,6 +471,9 @@ func (s *Service) RenameOwnThread(j *store.Job, name string) error {
 
 // RetryThread is Retry for a thread whose pi gave up or died.
 func (s *Service) RetryThread(j *store.Job, t *store.Thread) error {
+	if t == nil {
+		return s.Retry(j)
+	}
 	if t.Closed() {
 		return Refuse("thread %q is closed", t.Name)
 	}
@@ -468,6 +567,7 @@ func (s *Service) dropThreads(j *store.Job) error {
 		_ = s.Store.DeleteKV(scanPendingKey(threadKey(j, t)))
 	}
 	_ = s.Store.DeleteKV(tabOrderKey(j))
+	_ = s.Store.DeleteKV(doneTabsKey(j))
 	return s.Store.DeleteThreads(j.ID)
 }
 

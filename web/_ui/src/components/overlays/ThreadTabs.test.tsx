@@ -126,6 +126,18 @@ describe("ThreadTabs", () => {
     await waitFor(() => expect(renameThread).toHaveBeenCalledWith("multi", 4, "CI fixes"));
     expect(onChanged).toHaveBeenCalled();
   });
+
+  it("renames the first tab on double-click like any other", async () => {
+    renameThread.mockResolvedValue({ ok: true });
+    render(<ThreadTabs slug="multi" threads={threads} current={0} onSelect={() => {}} onToast={() => {}} />);
+    const first = screen.getByRole("tab", { name: /Multi/ });
+    expect(first.getAttribute("title")).toMatch(/double-click to rename/);
+    fireEvent.doubleClick(first);
+    const input = screen.getByDisplayValue("Multi");
+    fireEvent.change(input, { target: { value: "Topic I" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(renameThread).toHaveBeenCalledWith("multi", 0, "Topic I"));
+  });
 });
 
 describe("ThreadTabs keys", () => {
