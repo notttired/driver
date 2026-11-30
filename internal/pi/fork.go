@@ -120,6 +120,48 @@ func forkHeader(line []byte, src string, now time.Time) ([]byte, error) {
 	return out, nil
 }
 
+func AppendNote(path, customType, text string, now time.Time) error {
+	entries, err := ReadEntries(path)
+	if err != nil {
+		return fmt.Errorf("append note: %w", err)
+	}
+	var parent any
+	for i := len(entries) - 1; i >= 0; i-- {
+		if entries[i].Kind != "session" && entries[i].ID != "" {
+			parent = entries[i].ID
+			break
+		}
+	}
+	var id [4]byte
+	_, _ = rand.Read(id[:])
+	line, err := json.Marshal(map[string]any{
+		"type": "custom_message", "customType": customType, "content": text, "display": true,
+		"id": fmt.Sprintf("%x", id), "parentId": parent, "timestamp": now.UTC().Format("2006-01-02T15:04:05.000Z"),
+	})
+	if err != nil {
+		return fmt.Errorf("append note: %w", err)
+	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return fmt.Errorf("append note: %w", err)
+	}
+	defer f.Close()
+	end, err := f.Seek(0, io.SeekEnd)
+	if err != nil {
+		return fmt.Errorf("append note: %w", err)
+	}
+	if end > 0 {
+		last := make([]byte, 1)
+		if _, err := f.ReadAt(last, end-1); err == nil && last[0] != '\n' {
+			line = append([]byte("\n"), line...)
+		}
+	}
+	if _, err := f.Write(append(line, '\n')); err != nil {
+		return fmt.Errorf("append note: %w", err)
+	}
+	return nil
+}
+
 // NewSessionID is a fresh UUID v7 — time-ordered on now, like pi's own
 // session ids — in the canonical 8-4-4-4-12 form.
 func NewSessionID(now time.Time) string {

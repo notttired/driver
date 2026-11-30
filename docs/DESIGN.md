@@ -200,6 +200,25 @@ usage, accounts, self-update) is left out on purpose.
   (`ThreadPiName`, "<job> · <thread>", as at launch), which the extension
   sets with `pi.setSessionName` so the footer follows the tab. The first
   tab names itself like any other; the card keeps the job's name.
+- A new thread has context, not a job (2026-11-30). A thread opened from
+  another read the copied conversation as its own past: it called the
+  source's PRs and changes its own, committed and edited PRs in the
+  source's worktree, steered its subagents and took up what its last answer
+  said it would do next (in the logs, 23 of 113 threads wrote in a worktree
+  from the copy, and 19 claimed the copied work), so the operator opened
+  threads with "You're a side thread … just answer". Nothing marked where
+  the copy ended. Now `OpenThread` ends the copy with a `driver-fork`
+  custom message (`pi.AppendNote`, chained to the copy's last entry, so pi
+  resumes on it and the model reads it with every turn after): this
+  thread's name, when it was opened and from which thread; that everything
+  above is that thread's, copied for context; that its worktrees, branches,
+  PRs, drafts, subagents, background runs and promised next steps stay
+  its; and to make a change to another thread's work from a worktree of
+  its own, saying whose it is. The thread records its source
+  (`threads.opened_from`, v15), and each update now names the thread
+  asking and its source (`self`), so the rules open with "You are thread
+  X, opened from thread Y" and add the ownership rule. A job fork's tabs
+  get no note: they carry on as the tabs they copy.
 - Every pi a tab (2026-11-29). The job row carried the first pi
   (`pi_session`, `tmux`, `thread_name`, `own_attention_at`) and every path
   that touched a pi had a branch for it, which kept letting features miss
@@ -449,7 +468,9 @@ rings ("Tab rings" above). v14 moved each job's first pi into `threads`
 ("Every pi a tab" above): every pi is a row now. A tab's files live in
 `<job dir>/t<id>/` (`session.jsonl`, `status.json`; a first pi from before
 v14 keeps the job dir itself), which is the `DRIVER_JOB_DIR` its pi runs
-with; `LookupThreadDir` resolves it to its job and tab.
+with; `LookupThreadDir` resolves it to its job and tab. v15 added
+`threads.opened_from`, the tab a thread was opened from ("A new thread has
+context, not a job" above; 0 = none).
 
 `board_order("column", position, job_id)` holds the manual order per column
 exactly as kraken's does; the board emits each column's jobs in that order,

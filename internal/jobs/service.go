@@ -168,7 +168,7 @@ func (s *Service) Submit(j *store.Job) error {
 	if err != nil {
 		return err
 	}
-	t, err := s.addThread(j, "", j.DisplayName(), nil, piBin)
+	t, err := s.addThread(j, "", j.DisplayName(), nil, piBin, nil)
 	if err != nil {
 		return err
 	}
@@ -251,7 +251,7 @@ func (s *Service) copyTabs(j, fork *store.Job, tabs []*store.Thread, piBin strin
 	ids := make([]int64, 0, len(tabs))
 	copies := map[int64]int64{}
 	for _, t := range tabs {
-		c, err := s.addThread(fork, t.PiSession, t.Name, pi.ForkSession, piBin)
+		c, err := s.addThread(fork, t.PiSession, t.Name, pi.ForkSession, piBin, nil)
 		if err != nil {
 			return err
 		}

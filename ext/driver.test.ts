@@ -166,7 +166,7 @@ describe("threads: shared context", () => {
     isIdle: () => true,
     ...extra,
   });
-  const update = { text: "Context from the other threads…", carried: [{ thread: 0, entry: "u10" }], peers: 1 };
+  const update = { text: "Context from the other threads…", carried: [{ thread: 1, entry: "u10" }], peers: 1, self: { id: 2, name: "CI", from: "Multi" } };
 
   it("asks the daemon what the other threads said, with what it already holds, and adds it to the prompt", async () => {
     reply = () => ({ status: 200, body: update });
@@ -183,6 +183,18 @@ describe("threads: shared context", () => {
     assert.match(sections.driver_threads ?? "", /stop and tell the user/);
     assert.match(sections.driver_threads ?? "", /When the user tells you what this thread is for, name your tab/);
     assert.doesNotMatch(sections.driver_threads ?? "", /first tab keeps/);
+    assert.match(sections.driver_threads ?? "", /You are thread "CI", opened from thread "Multi": the conversation before you were opened is Multi's, copied so you have its context\./);
+    assert.match(sections.driver_threads ?? "", /Work done before you were opened belongs to the thread that did it/);
+    assert.match(sections.driver_threads ?? "", /another thread's worktree/);
+  });
+
+  it("names a thread that was opened from none", async () => {
+    reply = () => ({ status: 200, body: { ...update, self: { id: 1, name: "Multi" } } });
+    const { fire } = loadAll({ DRIVER_JOB_DIR: jobDir, DRIVER_SERVE: serve });
+    const sections: Record<string, string> = {};
+    await fire("before_agent_start", { messageType: "user", prompt: "hi", systemPromptOptions: { sections } }, ctx());
+    assert.match(sections.driver_threads ?? "", /You are thread "Multi"\./);
+    assert.doesNotMatch(sections.driver_threads ?? "", /opened from/);
   });
 
   it("adds nothing when there is nothing new, and no rules when the job has one pi", async () => {

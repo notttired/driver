@@ -174,6 +174,23 @@ func TestThreads(t *testing.T) {
 	if !strings.Contains(copied, `"parentSession":"`+first.PiSession+`"`) || !strings.Contains(copied, threadUser) || !strings.Contains(copied, threadAnswer) {
 		t.Fatalf("the thread starts from a copy of the conversation:\n%s", copied)
 	}
+	entries, _ := pi.ReadEntries(th.PiSession)
+	note := entries[len(entries)-1]
+	if note.Kind != "custom_message" || note.CustomType != "driver-fork" || note.ParentID != "a1" ||
+		!strings.Contains(note.Text, `"CI fixes"`) || !strings.Contains(note.Text, `copy of thread "Multi"`) || !strings.Contains(note.Text, "subagents") {
+		t.Fatalf("the copy ends in a note that the conversation above is the source's: %+v", note)
+	}
+	if th.OpenedFrom != first.ID {
+		t.Fatalf("the thread knows where it was opened from: %+v", th)
+	}
+	if up, err := svc.PeerUpdate(j, th.ID, nil); err != nil || up.Self.Name != "CI fixes" || up.Self.From != "Multi" {
+		t.Fatalf("its update says who it is: %+v %v", up.Self, err)
+	} else if strings.Contains(up.Text, "copy of thread") {
+		t.Fatalf("the note is no peer's message: %s", up.Text)
+	}
+	if up, _ := svc.PeerUpdate(j, first.ID, nil); up.Self.Name != "Multi" || up.Self.From != "" {
+		t.Fatalf("the first tab came from no thread: %+v", up.Self)
+	}
 	if got, _ := svc.OpenThreads(j); len(got) != 2 || got[0].ID != first.ID || got[1].ID != th.ID {
 		t.Fatalf("open threads: %+v", got)
 	}
@@ -914,6 +931,9 @@ func TestTabsAlike(t *testing.T) {
 		fci := byName["CI"]
 		if fci.JobID != fork.ID || fci.PiSession == ci.PiSession || !strings.Contains(readFile(fci.PiSession), "CI green.") {
 			t.Fatalf("the fork's CI tab has a copy of CI's conversation: %+v", fci)
+		}
+		if strings.Count(readFile(fci.PiSession), "driver-fork") != strings.Count(readFile(ci.PiSession), "driver-fork") || fci.OpenedFrom != 0 {
+			t.Fatalf("a job's fork carries on its tabs as they were, with no note of its own: %+v", fci)
 		}
 		waitFor(t, "the fork's tabs' pis to start", func() bool {
 			return readFile(filepath.Join(filepath.Dir(fci.PiSession), "argv")) != "" && readFile(filepath.Join(filepath.Dir(byName["Docs"].PiSession), "argv")) != ""

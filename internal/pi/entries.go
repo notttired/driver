@@ -48,6 +48,8 @@ type Entry struct {
 // "Threads: shared context").
 const PeersType = "driver-peers"
 
+const ForkType = "driver-fork"
+
 // Carried names one peer message a PeersType custom message carried: the
 // thread it came from and its entry id there.
 type Carried struct {

@@ -21,16 +21,17 @@ type Thread struct {
 	CreatedAt   int64
 	ClosedAt    int64
 	AttentionAt int64
+	OpenedFrom  int64
 }
 
 // Closed reports whether the thread's pi was closed.
 func (t *Thread) Closed() bool { return t.ClosedAt != 0 }
 
-const threadColumns = `id, job_id, name, pi_session, tmux, started_at, created_at, closed_at, attention_at`
+const threadColumns = `id, job_id, name, pi_session, tmux, started_at, created_at, closed_at, attention_at, opened_from`
 
 func scanThread(row interface{ Scan(...any) error }) (*Thread, error) {
 	var t Thread
-	if err := row.Scan(&t.ID, &t.JobID, &t.Name, &t.PiSession, &t.Tmux, &t.StartedAt, &t.CreatedAt, &t.ClosedAt, &t.AttentionAt); err != nil {
+	if err := row.Scan(&t.ID, &t.JobID, &t.Name, &t.PiSession, &t.Tmux, &t.StartedAt, &t.CreatedAt, &t.ClosedAt, &t.AttentionAt, &t.OpenedFrom); err != nil {
 		return nil, err
 	}
 	return &t, nil
@@ -41,8 +42,8 @@ func (s *Store) CreateThread(t *Thread) (int64, error) {
 	if t.CreatedAt == 0 {
 		t.CreatedAt = now()
 	}
-	res, err := s.db.Exec(`INSERT INTO threads (job_id, name, pi_session, tmux, started_at, created_at, closed_at, attention_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.JobID, t.Name, t.PiSession, t.Tmux, t.StartedAt, t.CreatedAt, t.ClosedAt, t.AttentionAt)
+	res, err := s.db.Exec(`INSERT INTO threads (job_id, name, pi_session, tmux, started_at, created_at, closed_at, attention_at, opened_from) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.JobID, t.Name, t.PiSession, t.Tmux, t.StartedAt, t.CreatedAt, t.ClosedAt, t.AttentionAt, t.OpenedFrom)
 	if err != nil {
 		return 0, fmt.Errorf("create thread on job %d: %w", t.JobID, err)
 	}

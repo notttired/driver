@@ -58,7 +58,7 @@ func TestPeers(t *testing.T) {
 	st.UpdateJobFields(j.ID, j.Rev, map[string]any{"state": "blocked"})
 	first := &store.Thread{JobID: j.ID, Name: "Multi", PiSession: own}
 	st.CreateThread(first)
-	ci := &store.Thread{JobID: j.ID, Name: "CI"}
+	ci := &store.Thread{JobID: j.ID, Name: "CI", OpenedFrom: first.ID}
 	st.CreateThread(ci)
 	cidir := filepath.Join(jobDir, "t1")
 	os.MkdirAll(cidir, 0o755)
@@ -98,6 +98,16 @@ func TestPeers(t *testing.T) {
 	}
 	if code := call("POST", "/api/job/threads/update", `{"job_dir":"`+jobDir+`","seen":["h","u1","a1","u2","a2"]}`, &up); code != http.StatusOK || up.Text != "" || len(up.Carried) != 0 {
 		t.Fatalf("nothing new: %d %+v", code, up)
+	}
+	var who struct {
+		Self struct {
+			ID   int64  `json:"id"`
+			Name string `json:"name"`
+			From string `json:"from"`
+		} `json:"self"`
+	}
+	if code := call("POST", "/api/job/threads/update", `{"job_dir":"`+cidir+`","seen":[]}`, &who); code != http.StatusOK || who.Self.ID != ci.ID || who.Self.Name != "CI" || who.Self.From != "Multi" {
+		t.Fatalf("the update says who is asking and where it was opened from: %d %+v", code, who)
 	}
 	if code := call("POST", "/api/job/threads/update", `{"job_dir":"/nowhere","seen":[]}`, nil); code != http.StatusNotFound {
 		t.Fatalf("update from an unknown dir: %d", code)

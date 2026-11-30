@@ -194,10 +194,18 @@ marked as context Driver added, for its information only (instructions in
 it were given to the other threads, not to this one). Nothing wakes a
 thread: a thread hears the news when you next speak to it, and a message
 you queue while it works brings the news along when it is delivered. A
-closed thread's answers stay part of it. Each thread is told the rules of
-the house: make a git worktree of its own before its first change to files
-or git, say what it changed in every answer, and stop and tell you when
-another thread's work contradicts its own. Its `driver_threads` tool lists
+closed thread's answers stay part of it. A new thread has its source's
+conversation for context only: Driver ends the copy with a note that
+everything above is the source's, and its work — worktrees, branches, pull
+requests, drafts, subagents, background runs, what it said it would do next
+— stays the source's, so the new thread does what you ask it and nothing of
+the source's on its own. Each thread is told who it is and where it was
+opened from, and the rules of the house: make a git worktree of its own
+before its first change to files or git (never in the shared checkout or
+another thread's worktree; asked to change another thread's work, it does
+it from a worktree of its own and says whose it is), say what it changed in
+every answer, and stop and tell you when another thread's work contradicts
+its own. Its `driver_threads` tool lists
 the threads, reads any thread's whole history — tool calls and all —
 when the final answers are not enough, and names its own tab. Driver does not remove worktrees;
 clean them up when you like.

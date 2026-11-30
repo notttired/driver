@@ -17,6 +17,13 @@ type PeerUpdate struct {
 	Text    string       // "" when there is nothing new
 	Carried []pi.Carried // the messages Text carries, for the thread to record
 	Peers   int          // the job's other threads, open and closed
+	Self    ThreadSelf
+}
+
+type ThreadSelf struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	From string `json:"from,omitempty"`
 }
 
 // ThreadInfo is one tab of the job as the threads read each other.
@@ -25,6 +32,7 @@ type ThreadInfo struct {
 	Name  string `json:"name"`
 	State string `json:"state"` // working | waiting | exited | closed
 	path  string
+	from  int64
 }
 
 // peersPreamble opens every update: who wrote it, what it is, what it is not.
@@ -42,7 +50,7 @@ func (s *Service) ThreadList(j *store.Job) ([]ThreadInfo, error) {
 		return nil, err
 	}
 	for _, t := range threads {
-		out = append(out, ThreadInfo{ID: t.ID, Name: t.Name, State: piState(s.Cfg.ReadThreadStatus(j, t), t.Closed()), path: t.PiSession})
+		out = append(out, ThreadInfo{ID: t.ID, Name: t.Name, State: piState(s.Cfg.ReadThreadStatus(j, t), t.Closed()), path: t.PiSession, from: t.OpenedFrom})
 	}
 	return out, nil
 }
@@ -70,10 +78,14 @@ func (s *Service) PeerUpdate(j *store.Job, self int64, seen map[string]bool) (Pe
 	if err != nil {
 		return PeerUpdate{}, err
 	}
-	if _, err := threadByID(list, self); err != nil {
+	me, err := threadByID(list, self)
+	if err != nil {
 		return PeerUpdate{}, err
 	}
-	up := PeerUpdate{Peers: len(list) - 1}
+	up := PeerUpdate{Peers: len(list) - 1, Self: ThreadSelf{ID: me.ID, Name: me.Name}}
+	if src, err := threadByID(list, me.from); err == nil && me.from != 0 {
+		up.Self.From = src.Name
+	}
 	var b strings.Builder
 	for _, p := range list {
 		if p.ID == self || p.path == "" {
@@ -114,6 +126,14 @@ func (s *Service) PeerUpdate(j *store.Job, self int64, seen map[string]bool) (Pe
 
 // peerRow is one message as the update shows it: who, when, what; how the
 // turn ended when not with an answer; and whether pi is still on it.
+func forkNote(from, t *store.Thread, now time.Time) string {
+	return fmt.Sprintf("Driver opened this thread, %q, at %s as a copy of thread %q. Everything above is %q's conversation, copied so you have its context: you did none of it. "+
+		"Its work stays %q's: the worktrees, branches, pull requests, drafts, subagents and background runs it started, and anything it said it would do next. "+
+		"Don't continue, change, steer or stop any of that on your own; do what the user asks in this thread. "+
+		"When the user asks you to change something another thread owns, make the change in a git worktree of your own and say whose it is.",
+		t.Name, now.Format("15:04 on Jan 2"), from.Name, from.Name, from.Name)
+}
+
 func peerRow(name string, m pi.Message, inProgress bool) string {
 	var b strings.Builder
 	if m.Time != 0 {

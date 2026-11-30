@@ -190,3 +190,40 @@ func TestForkSessionFinished(t *testing.T) {
 		t.Fatalf("the fork header stands: %s", h)
 	}
 }
+
+func TestAppendNote(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 11, 30, 15, 4, 5, 0, time.UTC)
+	p := filepath.Join(dir, "session.jsonl")
+	lines := []string{
+		`{"type":"session","version":3,"id":"0199f2a0-0000-7000-8000-000000000001","timestamp":"2026-10-01T10:00:00.000Z","cwd":"/work"}`,
+		`{"type":"message","id":"u1","parentId":null,"message":{"role":"user","content":"Fix the build."}}`,
+		`{"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant","content":[{"type":"text","text":"Fixed."}],"stopReason":"stop"}}`,
+	}
+	os.WriteFile(p, []byte(strings.Join(lines, "\n")), 0o644)
+	before, _ := ReadConversation(p)
+	if err := AppendNote(p, "driver-fork", "You are a new thread.", now); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := ReadEntries(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := entries[len(entries)-1]
+	if len(entries) != 4 || last.Kind != "custom_message" || last.CustomType != "driver-fork" || strings.TrimSpace(last.Text) != "You are a new thread." ||
+		last.ParentID != "a1" || last.ID == "" || last.Time != now.Unix() {
+		t.Fatalf("the note follows the conversation's last entry: %+v", last)
+	}
+	if after, _ := ReadConversation(p); after.Pending || len(after.Messages) != len(before.Messages) {
+		t.Fatalf("the note is no message of the operator's: %+v", after)
+	}
+
+	bare := filepath.Join(dir, "bare.jsonl")
+	os.WriteFile(bare, []byte(lines[0]+"\n"), 0o644)
+	if err := AppendNote(bare, "driver-fork", "x", now); err != nil {
+		t.Fatal(err)
+	}
+	if entries, _ := ReadEntries(bare); len(entries) != 2 || entries[1].CustomType != "driver-fork" || entries[1].ParentID != "" {
+		t.Fatalf("a copy with nothing in it: the note is its first entry: %+v", entries)
+	}
+}

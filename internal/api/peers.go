@@ -70,7 +70,7 @@ func (a *API) jobThreadsUpdate(w http.ResponseWriter, r *http.Request) {
 	if carried == nil {
 		carried = []pi.Carried{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"text": up.Text, "carried": carried, "peers": up.Peers})
+	writeJSON(w, http.StatusOK, map[string]any{"text": up.Text, "carried": carried, "peers": up.Peers, "self": up.Self})
 }
 
 // jobThreadsHistory is GET /api/job/threads/history?job_dir=&thread=: a

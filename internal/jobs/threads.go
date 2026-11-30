@@ -188,12 +188,15 @@ func (s *Service) OpenThread(j *store.Job, from int64, name string) (*store.Thre
 	if err != nil {
 		return nil, err
 	}
-	return s.addThread(j, ft.PiSession, name, pi.ForkSessionFinished, piBin)
+	return s.addThread(j, ft.PiSession, name, pi.ForkSessionFinished, piBin, ft)
 }
 
-func (s *Service) addThread(j *store.Job, src, name string, copySession func(src, dst string, now time.Time) error, piBin string) (*store.Thread, error) {
+func (s *Service) addThread(j *store.Job, src, name string, copySession func(src, dst string, now time.Time) error, piBin string, from *store.Thread) (*store.Thread, error) {
 	root := s.jobRoots(j)[0]
 	t := &store.Thread{JobID: j.ID, Name: name}
+	if from != nil {
+		t.OpenedFrom = from.ID
+	}
 	if _, err := s.Store.CreateThread(t); err != nil {
 		return nil, err
 	}
@@ -217,6 +220,11 @@ func (s *Service) addThread(j *store.Job, src, name string, copySession func(src
 	if fi, err := os.Stat(src); err == nil && fi.Mode().IsRegular() {
 		if err := copySession(src, sessionFile, time.Now()); err != nil {
 			return undo(err)
+		}
+		if from != nil {
+			if err := pi.AppendNote(sessionFile, pi.ForkType, forkNote(from, t, time.Now()), time.Now()); err != nil {
+				return undo(err)
+			}
 		}
 		// the copied conversation's links are the job's already: the
 		// thread's scanner starts at its end
