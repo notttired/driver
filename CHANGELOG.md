@@ -8,6 +8,8 @@ behind each, [docs/API.md](docs/API.md) the wire contract.
 
 ## 2026-11-30
 
+- **A reload is not an exit** (`a1d2fa7`). A `/reload`, `/new`, `/resume` or
+  `/fork` in a pane briefly read as a pi that died, with a notification for it.
 - **A job's links are its tabs' work** (`507db5c`). The card shows the issues and
   open PRs its tabs work on, the overlay's head shows the tab in view's, and
   each tab carries a small `#N ⇡2` mark. The links panel, the URLs gathered
