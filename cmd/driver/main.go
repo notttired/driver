@@ -85,9 +85,12 @@ func serve(args []string) error {
 			return fmt.Errorf("mkdir %s: %w", d, err)
 		}
 	}
-	// the pi extension on disk always matches the running binary
+	// the pi extension and its skills on disk always match the running binary
 	if err := os.WriteFile(cfg.ExtPath(), ext.DriverTS, 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", cfg.ExtPath(), err)
+	}
+	if err := ext.WriteSkills(filepath.Join(filepath.Dir(cfg.ExtPath()), "skills")); err != nil {
+		return fmt.Errorf("write skills: %w", err)
 	}
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {

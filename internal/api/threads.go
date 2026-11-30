@@ -21,6 +21,8 @@ type webThread struct {
 	Retryable bool         `json:"retryable,omitempty"`
 	StartedAt int64        `json:"started_at,omitempty"`
 	Attention bool         `json:"attention,omitempty"`
+	Issue     string       `json:"issue,omitempty"`
+	PRs       []string     `json:"prs,omitempty"`
 }
 
 // threadsOf is the job's open tabs in their order, as the daemon reads
@@ -36,7 +38,7 @@ func (a *API) threadsOf(j *store.Job, snap jobs.Liveness, now int64) ([]webThrea
 		live := snap.Live(jobs.ThreadSessionName(j, t))
 		status := a.Svc.Cfg.ReadThreadStatus(j, t)
 		obs := jobs.ObserveThread(j.State, t.StartedAt, live, status, now)
-		wt := webThread{ID: t.ID, Name: t.Name, Live: live, Pi: obs.Pi, StartedAt: t.StartedAt, Attention: t.AttentionAt != 0}
+		wt := webThread{ID: t.ID, Name: t.Name, Live: live, Pi: obs.Pi, StartedAt: t.StartedAt, Attention: t.AttentionAt != 0, Issue: t.IssueURL, PRs: t.PRURLs}
 		if obs.State == "blocked" {
 			if conv, err := a.conversations.recordOf(threadKey(j, t), t.PiSession); err == nil {
 				wt.Retryable = jobs.PlanThreadRetry(live, status, conv)

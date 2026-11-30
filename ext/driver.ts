@@ -1,7 +1,9 @@
 // ext/driver.ts — the pi extension every driver job loads with `-e`. It tells
 // the daemon what pi is doing by writing <DRIVER_JOB_DIR>/status.json, which
 // the tick loop reads (docs/DESIGN.md "State derivation"), gives pi the
-// driver_notes tool over the operator's notes, and — when the job has more
+// driver_notes tool over the operator's notes and the driver_work tool over
+// its tab's issue and open pull requests (with the rules for keeping that
+// issue current), offers pi the skills Driver ships, and — when the job has more
 // than one pi (threads) — brings each of the user's messages the context of
 // what the other threads said, plus the driver_threads tool over their
 // histories. A no-op unless DRIVER_JOB_DIR is set, so a pi started by hand
@@ -9,7 +11,8 @@
 // sockets — one file write per lifecycle event, one daemon call per message
 // of the user's, and never a throw into pi outside a tool's own result.
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 type State = "starting" | "ready" | "working" | "idle" | "dialog" | "aborted" | "exited";
@@ -77,7 +80,7 @@ const PEERS_TYPE = "driver-peers";
 
 type Carried = { thread: number; entry: string };
 type ThreadSelf = { id: number; name: string; from?: string };
-type PeerUpdate = { text: string; carried: Carried[]; peers: number; self?: ThreadSelf };
+type PeerUpdate = { text: string; carried: Carried[]; peers: number; self?: ThreadSelf; issue?: string; prs?: string[] };
 type ThreadInfo = { id: number; name: string; state: string };
 type ThreadsParams = { action: "list" | "history" | "rename"; thread?: number; name?: string };
 
@@ -90,6 +93,60 @@ const threadRules = (self?: ThreadSelf) => `You are one of several threads of th
 - If anything another thread did or found contradicts your own work or plan, stop and tell the user before going on.
 - driver_threads lists the threads (list), gives any thread's full history (history) and names your own tab (rename).
 - When the user tells you what this thread is for, name your tab for it with driver_threads rename, in a few words (such as "Topic E"). Only then: never name it from your own guess or from the task you are given.`;
+
+const WORK_RULES = `Driver shows what this tab works on: its issue (a GitHub issue, or any link to one) and its open pull requests (on any host). Keep them current with driver_work. When you start work on an issue, set it with driver_work (issue). When you open a pull request, add it (add_pr); when one is merged or closed, remove it (remove_pr). When you close the issue or stop working on it, clear it (issue, no url).`;
+
+const upkeepRules = (issue: string, prs: string[]) => `This tab works on ${issue}${prs.length ? `, with its open pull requests ${prs.join(", ")}` : ""}. Keep that issue current without being asked, for as long as you work on it:
+- Taking it over: read the issue, its tracking issue and their sibling sub-issues, so you do not redo or overlap their work. Unassigned: assign it to the user (gh issue edit <n> -R <repo> --add-assignee @me). Assigned to someone else: ask before taking it. The assignment is the only "picked up" signal; post no comment saying so.
+- The steps change: edit the issue's Steps and Done when so they stay true; the body is the plan, not a history.
+- A pull request is up: put "Part of <owner>/<repo>#<n>" in a GitHub pull request's description, or "Closes <owner>/<repo>#<n>" when it finishes the issue, so GitHub links it and closes the issue on merge. A pull request GitHub cannot link (Delta, another host) gets one comment with its link.
+- You are blocked: one comment, what blocks it and on whom; another when it is unblocked, only if the plan changed.
+- It is done: when its work has merged (you see it during WATCH, or the user says so) and nothing closed it, close it with one line linking what merged, then clear it from driver_work. If it was the last open MVP sub-issue of its tracking issue, say so once on the tracking issue and file the cleanup sub-issues with the github-issues skill.
+- Ask the user first before editing the body of, or closing, an issue someone else wrote or is assigned to, and before assigning or mentioning anyone but the user.
+- Nothing twice: before any comment, read the last ones and never post what is already there. An update that only restates the pull request or the issue's own body is not posted.
+- An issue not on GitHub: keep it current the same way with the tool for its host if you have one; otherwise tell the user what to update.`;
+
+const workRules = (issue: string, prs: string[]) => (issue ? `${WORK_RULES}\n\n${upkeepRules(issue, prs)}` : WORK_RULES);
+
+type WorkParams = { action: "show" | "issue" | "add_pr" | "remove_pr"; url?: string };
+
+const describeWork = (issue: string, prs: string[]) => {
+  if (!issue && prs.length === 0) return "This tab has no issue and no open PRs.";
+  const lines = [issue ? `This tab's issue: ${issue}` : "This tab has no issue."];
+  lines.push(prs.length ? ["Its open PRs:", ...prs.map((p) => `- ${p}`)].join("\n") : "It has no open PRs.");
+  return lines.join("\n");
+};
+
+const registerWork = (pi: ExtensionAPI, jobDir: string, serve: string) => {
+  const reply = (text: string) => ({ content: [{ type: "text" as const, text }], details: undefined });
+  pi.registerTool({
+    name: "driver_work",
+    label: "Driver work",
+    description:
+      "What this tab works on, as Driver shows it on the tab and the card: its issue (a GitHub issue, or any link to one) and its open pull requests (on any host). " +
+      "action show reads them; issue sets the issue to url (no url clears it); add_pr adds an open pull request; remove_pr removes one that was merged or closed.",
+    promptSnippet: "Set this tab's issue and open pull requests, as Driver shows them",
+    parameters: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["show", "issue", "add_pr", "remove_pr"] },
+        url: { type: "string", description: "issue: the issue's link (leave out to clear); add_pr / remove_pr: the pull request's link" },
+      },
+      required: ["action"],
+      additionalProperties: false,
+    },
+    async execute(_toolCallId: string, params: WorkParams, signal?: AbortSignal) {
+      if ((params.action === "add_pr" || params.action === "remove_pr") && typeof params.url !== "string") throw new Error(`${params.action} needs a url`);
+      const { issue, prs } = await daemonCall<{ issue: string; prs: string[] }>(
+        serve,
+        "/api/job/threads/work",
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ job_dir: jobDir, op: params.action, url: params.url ?? "" }) },
+        signal,
+      );
+      return reply(describeWork(issue, prs));
+    },
+  });
+};
 
 const whoAmI = (self?: ThreadSelf) =>
   !self ? "" : self.from ? ` You are thread "${self.name}", opened from thread "${self.from}": the conversation before you were opened is ${self.from}'s, copied so you have its context.` : ` You are thread "${self.name}".`;
@@ -141,6 +198,7 @@ const registerThreads = (pi: ExtensionAPI, jobDir: string, serve: string) => {
     if (event.messageType !== "user") return;
     const up = await fetchUpdate(ctx);
     if (!up) return;
+    event.systemPromptOptions.sections.driver_work = workRules(up.issue ?? "", up.prs ?? []);
     if (up.peers > 0) event.systemPromptOptions.sections.driver_threads = threadRules(up.self);
     if (up.text) return { message: peersMessage(up) };
   });
@@ -205,8 +263,11 @@ export default function (pi: ExtensionAPI) {
   const dir = process.env.DRIVER_JOB_DIR;
   if (!dir) return;
   const serve = process.env.DRIVER_SERVE;
+  const skills = join(dirname(fileURLToPath(import.meta.url)), "skills");
+  pi.on("resources_discover", () => ({ skillPaths: [skills] }));
   if (serve) {
     registerNotesTool(pi, dir, serve);
+    registerWork(pi, dir, serve);
     registerThreads(pi, dir, serve);
   }
 

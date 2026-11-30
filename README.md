@@ -210,6 +210,23 @@ the threads, reads any thread's whole history — tool calls and all —
 when the final answers are not enough, and names its own tab. Driver does not remove worktrees;
 clean them up when you like.
 
+**A tab's work.** Each tab can carry the issue it works on (a GitHub issue,
+or any link to one) and its open pull requests (on any host). pi sets them
+itself with its `driver_work` tool: the issue when it starts work on one, a
+PR when it opens it, and it takes them off again when the PR is merged or
+closed and when the issue is done. While a tab has an issue, pi keeps that
+issue current without being asked: it assigns it to you when it takes it
+over, keeps its steps true, links its PRs, says when it is blocked and
+closes it when the work has merged — never posting the same thing twice —
+and asks you first before touching an issue someone else wrote or owns.
+
+**Skills.** Driver ships pi skills of its own and offers them to every pi it
+runs, next to your own. `github-issues` plans and files GitHub issues: one
+tracking issue whose sub-issues each carry clear steps, MVP before cleanup,
+nothing said twice; it asks you about the decisions that matter (the repo,
+the scope, the MVP split, other people's issues) and does the rest. Each
+sub-issue is one job, for one thread to take over.
+
 **Retry** is for blocked jobs that did not stop for you: a dropped network
 leaves pi up on a failed turn (the card reads `✗ Connection error` and the
 like), a logout kills pi (`✕ exited`). `↻ retry N` in the BLOCKED head

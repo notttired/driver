@@ -171,3 +171,102 @@ func TestPeers(t *testing.T) {
 		t.Fatalf("GET rename: %d", code)
 	}
 }
+
+func TestTabWork(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "d.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	home, work := t.TempDir(), t.TempDir()
+	svc := &jobs.Service{Store: st, Cfg: jobs.Config{Home: home}, Tmux: jobs.NewTmux()}
+	a := New(svc, jobs.NewDaemon(svc), "test")
+	mux := http.NewServeMux()
+	a.Register(mux)
+	call := func(method, path, body string, into any) int {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+		if into != nil {
+			if err := json.Unmarshal(rec.Body.Bytes(), into); err != nil {
+				t.Fatalf("%s: %s: %v", path, rec.Body.String(), err)
+			}
+		}
+		return rec.Code
+	}
+	j, err := svc.Create("multi", "Multi", work, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.UpdateJobFields(j.ID, j.Rev, map[string]any{"state": "blocked", "started_at": int64(1)})
+	jobDir := svc.Cfg.FreshJobDir(j)
+	tabDir := func(name string) string {
+		d := filepath.Join(jobDir, name)
+		os.MkdirAll(d, 0o755)
+		return d
+	}
+	first := &store.Thread{JobID: j.ID, Name: "Multi", PiSession: filepath.Join(tabDir("t1"), "session.jsonl"), StartedAt: 1}
+	st.CreateThread(first)
+	ci := &store.Thread{JobID: j.ID, Name: "CI", PiSession: filepath.Join(tabDir("t2"), "session.jsonl"), StartedAt: 1}
+	st.CreateThread(ci)
+	cidir := filepath.Dir(ci.PiSession)
+
+	type workReply struct {
+		Issue string   `json:"issue"`
+		PRs   []string `json:"prs"`
+		Error string   `json:"error"`
+	}
+	set := func(op, url string) (int, workReply) {
+		t.Helper()
+		var w workReply
+		code := call("POST", "/api/job/threads/work", `{"job_dir":"`+cidir+`","op":"`+op+`","url":"`+url+`"}`, &w)
+		return code, w
+	}
+	if code, w := set("show", ""); code != http.StatusOK || w.Issue != "" || len(w.PRs) != 0 {
+		t.Fatalf("a tab starts with no work: %d %+v", code, w)
+	}
+	if code, w := set("issue", "https://github.com/o/r/issues/7#issuecomment-1"); code != http.StatusOK || w.Issue != "https://github.com/o/r/issues/7" {
+		t.Fatalf("the tab takes an issue, as its page: %d %+v", code, w)
+	}
+	if code, w := set("issue", "https://torrent.shopify.io/issues/PG-15"); code != http.StatusOK || w.Issue != "https://torrent.shopify.io/issues/PG-15" {
+		t.Fatalf("any link can be the issue, and a new one replaces it: %d %+v", code, w)
+	}
+	set("add_pr", "https://github.com/o/r/pull/12/files")
+	set("add_pr", "https://github.com/o/r/pull/12")
+	if code, w := set("add_pr", "https://delta.shopify.io/shop/world/pull/2498984"); code != http.StatusOK ||
+		strings.Join(w.PRs, " ") != "https://github.com/o/r/pull/12 https://delta.shopify.io/shop/world/pull/2498984" {
+		t.Fatalf("open PRs, each once, as their pull request, in the order added: %d %+v", code, w)
+	}
+	if code, w := set("remove_pr", "https://github.com/o/r/pull/12#discussion_r1"); code != http.StatusOK || strings.Join(w.PRs, " ") != "https://delta.shopify.io/shop/world/pull/2498984" {
+		t.Fatalf("a merged PR is removed: %d %+v", code, w)
+	}
+	if code, w := set("remove_pr", "https://github.com/o/r/pull/99"); code != http.StatusConflict || w.Error == "" {
+		t.Fatalf("removing a PR the tab does not have: %d %+v", code, w)
+	}
+	for _, bad := range []struct{ op, url string }{{"issue", "not a link"}, {"add_pr", "ftp://x/y"}, {"dance", ""}} {
+		if code, _ := set(bad.op, bad.url); code != http.StatusBadRequest {
+			t.Fatalf("%s %q: %d", bad.op, bad.url, code)
+		}
+	}
+
+	var b webBoard
+	call("GET", "/api/board", "", &b)
+	if tabs := b.Jobs[0].Threads; len(tabs) != 2 || tabs[0].Issue != "" || tabs[1].Issue != "https://torrent.shopify.io/issues/PG-15" ||
+		len(tabs[1].PRs) != 1 || tabs[1].PRs[0] != "https://delta.shopify.io/shop/world/pull/2498984" {
+		t.Fatalf("the board shows each tab's work: %+v", tabs)
+	}
+	var up struct {
+		Issue string   `json:"issue"`
+		PRs   []string `json:"prs"`
+	}
+	call("POST", "/api/job/threads/update", `{"job_dir":"`+cidir+`","seen":[]}`, &up)
+	if up.Issue != "https://torrent.shopify.io/issues/PG-15" || len(up.PRs) != 1 {
+		t.Fatalf("the update tells the tab its work: %+v", up)
+	}
+	if code, w := set("issue", ""); code != http.StatusOK || w.Issue != "" || len(w.PRs) != 1 {
+		t.Fatalf("clearing the issue leaves the PRs: %d %+v", code, w)
+	}
+	if code := call("POST", "/api/job/threads/work", `{"job_dir":"/nowhere","op":"show"}`, nil); code != http.StatusNotFound {
+		t.Fatalf("an unknown dir: %d", code)
+	}
+}

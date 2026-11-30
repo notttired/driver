@@ -219,6 +219,24 @@ usage, accounts, self-update) is left out on purpose.
   asking and its source (`self`), so the rules open with "You are thread
   X, opened from thread Y" and add the ownership rule. A job fork's tabs
   get no note: they carry on as the tabs they copy.
+- A tab's work and the skills Driver ships (2026-11-30). Planning issues is
+  a skill, loaded when asked; keeping an issue current has to hold on
+  every turn a tab works it, so it is Driver's own rule. Each tab carries
+  an issue (any link) and its open pull requests (`threads.issue_url`,
+  `threads.pr_urls`, v16), set by pi with `driver_work` through
+  `/api/job/threads/work` (`Service.SetWork`: a link in its page's form,
+  `LinkURL`; a PR once). Every pi's system prompt has a `driver_work`
+  section telling it to keep them current; a tab with an issue gets the
+  upkeep rules there too, re-sent with every message so they outlive a
+  compaction and a restart: assign on taking it over, keep the steps true,
+  link the PRs, say when blocked, close it when the work has merged,
+  nothing posted twice, and ask before touching anyone else's issue. The
+  update the extension already fetches per message carries the tab's work,
+  so this costs no call. The skills ship in the binary like the extension
+  (`ext/skills`, `ext.WriteSkills`) and the extension offers their folder
+  on `resources_discover`, so a `/reload` brings them to a running pi;
+  `github-issues` plans and files only, and hands each sub-issue to a
+  thread to take over.
 - Every pi a tab (2026-11-29). The job row carried the first pi
   (`pi_session`, `tmux`, `thread_name`, `own_attention_at`) and every path
   that touched a pi had a branch for it, which kept letting features miss
@@ -391,9 +409,13 @@ internal/util/        env file loader, small helpers
 web/embed.go          //go:embed all:_ui/dist
 web/serve.go          static files + /api mux on 127.0.0.1:<port>
 web/_ui/              Vite + React + TypeScript SPA (kraken's board, trimmed) + xterm.js + react-markdown
-ext/driver.ts         the pi extension (status.json writer, the driver_notes tool); embedded
-                      in the binary and written to ~/.driver/ext/driver.ts on every serve start;
+ext/driver.ts         the pi extension (status.json writer, the driver_notes, driver_work and
+                      driver_threads tools); embedded in the binary and written to
+                      ~/.driver/ext/driver.ts on every serve start;
                       ext/driver.test.ts runs under `node --test`
+ext/skills/           the pi skills Driver ships (github-issues); embedded, written to
+                      ~/.driver/ext/skills/ on every serve start (what the binary no longer
+                      ships goes) and offered to every pi by the extension
 macos/                Driver.app: DriverApp.swift, ServerConfig.swift, project.yml,
                       Generated-Info.plist, build-without-xcode.sh, AppIcon-1024.png
 Makefile              build · install · install-serve (launchd) · mac · install-mac · dev · test
@@ -638,14 +660,18 @@ session branch holds no user message yet — a fresh job at its prompt — else 
 (dialog) / `ui_prompt_end`, `agent_settled` (idle when `ctx.isIdle()`, aborted when
 `e.aborted`), `session_shutdown` (exited). With `DRIVER_SERVE` set it also
 registers `driver_notes` (`action` read | append | replace, `text`), which
-calls `/api/job/notes` with `job_dir` (docs/API.md), and the threads' shared
+calls `/api/job/notes` with `job_dir` (docs/API.md), `driver_work` (`action`
+show | issue | add_pr | remove_pr, `url`), which posts `/api/job/threads/work`
+("A tab's work" above), and the threads' shared
 context ("Threads: shared context" above): `before_agent_start` and
 `turn_end` post `/api/job/threads/update` with `job_dir` and the ids the
-branch holds, inject the answer as a `driver-peers` custom message and, when
-the job has other threads, set the `driver_threads` system prompt section;
+branch holds, inject the answer as a `driver-peers` custom message, set the
+`driver_work` system prompt section from the tab's work the answer carries
+and, when the job has other threads, the `driver_threads` section;
 `driver_threads` (`action` list | history | rename, `thread`, `name`) reads
 `/api/job/threads` and `/api/job/threads/history` and posts
-`/api/job/threads/rename`. A daemon that does not
+`/api/job/threads/rename`. On `resources_discover` it offers pi the skills
+folder beside it (`ext/skills`). A daemon that does not
 answer within 5s costs nothing but the update. Its parameters are plain
 JSON Schema and it imports nothing but Node built-ins, so `node --test` loads
 the file outside pi. Type import:

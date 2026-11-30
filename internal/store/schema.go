@@ -13,6 +13,7 @@ import (
 var migrations = []migration{
 	sqlStep(schemaV1), sqlStep(schemaV2), sqlStep(schemaV3), sqlStep(schemaV4), sqlStep(schemaV5), sqlStep(schemaV6), sqlStep(schemaV7),
 	sqlStep(schemaV8), sqlStep(schemaV9), sqlStep(schemaV10), sqlStep(schemaV11), sqlStep(schemaV12), sqlStep(schemaV13), moveFirstPis, sqlStep(schemaV15),
+	sqlStep(schemaV16),
 }
 
 type migration func(*sql.Tx) error
@@ -279,6 +280,11 @@ ALTER TABLE threads ADD COLUMN attention_at INTEGER NOT NULL DEFAULT 0;
 
 const schemaV15 = `
 ALTER TABLE threads ADD COLUMN opened_from INTEGER NOT NULL DEFAULT 0;
+`
+
+const schemaV16 = `
+ALTER TABLE threads ADD COLUMN issue_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE threads ADD COLUMN pr_urls TEXT NOT NULL DEFAULT '';
 `
 
 const schemaV13 = `

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -204,6 +204,46 @@ describe("threads: shared context", () => {
     const out = await fire("before_agent_start", { messageType: "user", prompt: "hi", systemPromptOptions: { sections } }, ctx());
     assert.equal(out?.message, undefined);
     assert.equal(sections.driver_threads, undefined);
+  });
+
+  it("tells every pi how to keep its tab's work, and a tab with an issue how to keep that issue current", async () => {
+    reply = () => ({ status: 200, body: { text: "", carried: [], peers: 0 } });
+    const { fire } = loadAll({ DRIVER_JOB_DIR: jobDir, DRIVER_SERVE: serve });
+    const sections: Record<string, string> = {};
+    await fire("before_agent_start", { messageType: "user", prompt: "hi", systemPromptOptions: { sections } }, ctx());
+    assert.match(sections.driver_work ?? "", /When you start work on an issue, set it with driver_work/);
+    assert.doesNotMatch(sections.driver_work ?? "", /This tab works on/);
+
+    reply = () => ({ status: 200, body: { text: "", carried: [], peers: 0, issue: "https://github.com/o/r/issues/7", prs: ["https://github.com/o/r/pull/12"] } });
+    const withIssue: Record<string, string> = {};
+    await fire("before_agent_start", { messageType: "user", prompt: "hi", systemPromptOptions: { sections: withIssue } }, ctx());
+    assert.match(withIssue.driver_work ?? "", /This tab works on https:\/\/github\.com\/o\/r\/issues\/7/);
+    assert.match(withIssue.driver_work ?? "", /https:\/\/github\.com\/o\/r\/pull\/12/);
+    assert.match(withIssue.driver_work ?? "", /never post what is already there/);
+  });
+
+  it("offers pi the skills Driver ships", async () => {
+    const { fire } = loadAll({ DRIVER_JOB_DIR: jobDir, DRIVER_SERVE: serve });
+    const out = (await fire("resources_discover", { reason: "startup", cwd: "/" }, ctx())) as { skillPaths?: string[] } | undefined;
+    assert.equal(out?.skillPaths?.length, 1);
+    assert.ok(existsSync(join(out!.skillPaths![0]!, "github-issues", "SKILL.md")), "the github-issues skill sits in the path pi is given");
+  });
+
+  it("gives pi the driver_work tool: the tab's issue and open PRs", async () => {
+    reply = () => ({ status: 200, body: { ok: true, issue: "https://github.com/o/r/issues/7", prs: ["https://github.com/o/r/pull/12"] } });
+    const { tools } = loadAll({ DRIVER_JOB_DIR: jobDir, DRIVER_SERVE: serve });
+    const tool = tools.get("driver_work");
+    assert.ok(tool, "driver_work is registered in a driver job");
+    assert.equal(
+      text(await tool.execute("c1", { action: "add_pr", url: "https://github.com/o/r/pull/12" })),
+      "This tab's issue: https://github.com/o/r/issues/7\nIts open PRs:\n- https://github.com/o/r/pull/12",
+    );
+    assert.deepEqual(seen, [{ method: "POST", url: "/api/job/threads/work", body: { job_dir: jobDir, op: "add_pr", url: "https://github.com/o/r/pull/12" } }]);
+    reply = () => ({ status: 200, body: { ok: true, issue: "", prs: [] } });
+    assert.equal(text(await tool.execute("c2", { action: "show" })), "This tab has no issue and no open PRs.");
+    await assert.rejects(tool.execute("c3", { action: "add_pr" }), { message: "add_pr needs a url" });
+    reply = () => ({ status: 409, body: { error: "not one of this tab's PRs" } });
+    await assert.rejects(tool.execute("c4", { action: "remove_pr", url: "https://x.io/pull/1" }), { message: "not one of this tab's PRs" });
   });
 
   it("keeps the rules once the job has threads, even with nothing new", async () => {

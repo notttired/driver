@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -464,6 +465,39 @@ func (s *Service) StopThread(j *store.Job, t *store.Thread) error {
 		return Refuse("%v", err)
 	}
 	return nil
+}
+
+func (s *Service) SetWork(t *store.Thread, op, raw string) (*store.Thread, error) {
+	issue, prs := t.IssueURL, append([]string(nil), t.PRURLs...)
+	link := LinkURL(raw)
+	if op != "show" && !(op == "issue" && strings.TrimSpace(raw) == "") && !ValidLinkURL(link) {
+		return nil, fmt.Errorf("%q is not an http(s) link: %w", util.OneLine(raw, 60), ErrBadInput)
+	}
+	switch op {
+	case "show":
+		return t, nil
+	case "issue":
+		issue = ""
+		if strings.TrimSpace(raw) != "" {
+			issue = link
+		}
+	case "add_pr":
+		if !slices.Contains(prs, link) {
+			prs = append(prs, link)
+		}
+	case "remove_pr":
+		i := slices.Index(prs, link)
+		if i < 0 {
+			return nil, Refuse("%s is not one of this tab's PRs", link)
+		}
+		prs = slices.Delete(prs, i, i+1)
+	default:
+		return nil, fmt.Errorf("op must be show, issue, add_pr or remove_pr: %w", ErrBadInput)
+	}
+	if err := s.Store.SetThreadWork(t.ID, issue, prs); err != nil {
+		return nil, err
+	}
+	return s.Store.GetThread(t.ID)
 }
 
 // RenameThread gives the thread a new name (its tab).

@@ -70,7 +70,46 @@ func (a *API) jobThreadsUpdate(w http.ResponseWriter, r *http.Request) {
 	if carried == nil {
 		carried = []pi.Carried{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"text": up.Text, "carried": carried, "peers": up.Peers, "self": up.Self})
+	t, err := a.Svc.LookupThread(j, self)
+	if err != nil {
+		writeFailure(w, "threads update", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"text": up.Text, "carried": carried, "peers": up.Peers, "self": up.Self, "issue": t.IssueURL, "prs": prList(t)})
+}
+
+func (a *API) jobThreadsWork(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		JobDir string `json:"job_dir"`
+		Op     string `json:"op"`
+		URL    string `json:"url"`
+	}
+	if !decodePost(w, r, &req) {
+		return
+	}
+	j, self, ok := a.threadSelf(w, req.JobDir)
+	if !ok {
+		return
+	}
+	t, err := a.Svc.LookupThread(j, self)
+	if err == nil {
+		t, err = a.Svc.SetWork(t, strings.TrimSpace(req.Op), req.URL)
+	}
+	if err != nil {
+		writeFailure(w, "threads work", err)
+		return
+	}
+	if req.Op != "show" {
+		log.Printf("thread work %s %q: %s %s", j.Slug, t.Name, req.Op, req.URL)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "issue": t.IssueURL, "prs": prList(t)})
+}
+
+func prList(t *store.Thread) []string {
+	if t.PRURLs == nil {
+		return []string{}
+	}
+	return t.PRURLs
 }
 
 // jobThreadsHistory is GET /api/job/threads/history?job_dir=&thread=: a

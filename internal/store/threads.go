@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -22,17 +23,23 @@ type Thread struct {
 	ClosedAt    int64
 	AttentionAt int64
 	OpenedFrom  int64
+	IssueURL    string
+	PRURLs      []string
 }
 
 // Closed reports whether the thread's pi was closed.
 func (t *Thread) Closed() bool { return t.ClosedAt != 0 }
 
-const threadColumns = `id, job_id, name, pi_session, tmux, started_at, created_at, closed_at, attention_at, opened_from`
+const threadColumns = `id, job_id, name, pi_session, tmux, started_at, created_at, closed_at, attention_at, opened_from, issue_url, pr_urls`
 
 func scanThread(row interface{ Scan(...any) error }) (*Thread, error) {
 	var t Thread
-	if err := row.Scan(&t.ID, &t.JobID, &t.Name, &t.PiSession, &t.Tmux, &t.StartedAt, &t.CreatedAt, &t.ClosedAt, &t.AttentionAt, &t.OpenedFrom); err != nil {
+	var prs string
+	if err := row.Scan(&t.ID, &t.JobID, &t.Name, &t.PiSession, &t.Tmux, &t.StartedAt, &t.CreatedAt, &t.ClosedAt, &t.AttentionAt, &t.OpenedFrom, &t.IssueURL, &prs); err != nil {
 		return nil, err
+	}
+	if prs != "" {
+		_ = json.Unmarshal([]byte(prs), &t.PRURLs)
 	}
 	return &t, nil
 }
@@ -85,7 +92,7 @@ func (s *Store) ListThreads(jobID int64) ([]*Thread, error) {
 	return out, rows.Err()
 }
 
-var threadFieldColumns = map[string]bool{"name": true, "pi_session": true, "tmux": true, "started_at": true, "closed_at": true, "attention_at": true}
+var threadFieldColumns = map[string]bool{"name": true, "pi_session": true, "tmux": true, "started_at": true, "closed_at": true, "attention_at": true, "issue_url": true, "pr_urls": true}
 
 // UpdateThreadFields applies a partial update to thread id.
 func (s *Store) UpdateThreadFields(id int64, fields map[string]any) error {
@@ -118,6 +125,18 @@ func (s *Store) UpdateThreadFields(id int64, fields map[string]any) error {
 		return fmt.Errorf("update thread %d: %w", id, ErrNotFound)
 	}
 	return nil
+}
+
+func (s *Store) SetThreadWork(id int64, issue string, prs []string) error {
+	raw := ""
+	if len(prs) > 0 {
+		b, err := json.Marshal(prs)
+		if err != nil {
+			return err
+		}
+		raw = string(b)
+	}
+	return s.UpdateThreadFields(id, map[string]any{"issue_url": issue, "pr_urls": raw})
 }
 
 // DeleteThread removes one thread.
