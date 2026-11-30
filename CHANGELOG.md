@@ -8,6 +8,11 @@ behind each, [docs/API.md](docs/API.md) the wire contract.
 
 ## 2026-11-30
 
+- **A job's links are its tabs' work** (`507db5c`). The card shows the issues and
+  open PRs its tabs work on, the overlay's head shows the tab in view's, and
+  each tab carries a small `#N ⇡2` mark. The links panel, the URLs gathered
+  from the conversation, pinning, the browser-tab picker and `gh` PR status
+  are gone.
 - **A tab carries its issue and open PRs; Driver ships skills** (`e86ac95`,
   schema v16). pi records the issue a tab works on and its open PRs, and
   keeps that issue current by itself: assigned when taken over, steps kept
