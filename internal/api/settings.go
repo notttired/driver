@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"driver/internal/jobs"
 )
@@ -38,6 +39,11 @@ func (a *API) jobPaste(w http.ResponseWriter, r *http.Request) {
 	log.Printf("paste %s: %d characters", j.Slug, len(req.Text))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
+
+// browserTimeout bounds one round trip to the browser. It is generous because
+// the first call makes macOS ask the operator for permission and waits for
+// the answer.
+const browserTimeout = 20 * time.Second
 
 // browserContext is GET /api/context/browser: the browser's front tab as a
 // BrowserContext plus the prompt it reads as in a pane.

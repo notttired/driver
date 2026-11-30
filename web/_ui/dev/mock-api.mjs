@@ -11,17 +11,15 @@ const PORT = Number(process.env.PORT || 7781);
 const now = () => Math.floor(Date.now() / 1000);
 const DEFAULT_DIR = "/Users/me/src";
 
-let nextLinkId = 10;
 const jobs = [
   { slug: "stripe-webhooks", dir: `${DEFAULT_DIR}/payments`, model: "", color: "blue", state: "draft", live: false, has_notes: true, mtime: now() - 400 },
   { slug: "flaky-ci", dir: `${DEFAULT_DIR}/platform`, model: "anthropic/claude-sonnet-4-5", color: "", state: "draft", live: false, has_notes: false, mtime: now() - 9000 },
   { slug: "search-reindex", dir: `${DEFAULT_DIR}/search`, model: "", color: "orange", state: "working", live: true, has_notes: false, mtime: now() - 60, started_at: now() - 600, pi: { state: "working", tool: "bash", ts: now() - 5 },
-    links: [{ id: 1, kind: "github_pr", url: "https://github.com/acme/search/pull/482", status: "open", status_at: now() - 120, mentions: 3 }] },
+    threads: [{ id: 1, name: "search-reindex", live: true, pi: { state: "working", tool: "bash", ts: now() - 5 }, issue: "https://github.com/acme/search/issues/480", prs: ["https://github.com/acme/search/pull/482"] }] },
   { slug: "onboarding-copy", name: "Onboarding copy pass", dir: `${DEFAULT_DIR}/web`, model: "", color: "pink", state: "blocked", live: true, has_notes: true, mtime: now() - 1800, started_at: now() - 7200, pi: { state: "idle", ts: now() - 1700 },
-    links: [{ id: 2, kind: "linear", url: "https://linear.app/acme/issue/WEB-231", mentions: 1, yours: true }] },
+    threads: [{ id: 2, name: "Onboarding copy pass", live: true, pi: { state: "idle", ts: now() - 1700 }, issue: "https://linear.app/acme/issue/WEB-231" }] },
   { slug: "net-flake", dir: `${DEFAULT_DIR}/web`, model: "", color: "", state: "blocked", live: true, has_notes: false, mtime: now() - 300, started_at: now() - 3600, pi: { state: "idle", error: "Connection error.", ts: now() - 290 }, retryable: true },
-  { slug: "rate-limits", dir: `${DEFAULT_DIR}/gateway`, model: "", color: "green", state: "done", live: false, has_notes: false, mtime: now() - 86400, started_at: now() - 90000, finished_at: now() - 86400, outcome: "accepted", reactivatable: true,
-    links: [{ id: 3, kind: "github_pr", url: "https://github.com/acme/gateway/pull/77", status: "merged", status_at: now() - 80000, mentions: 1 }] },
+  { slug: "rate-limits", dir: `${DEFAULT_DIR}/gateway`, model: "", color: "green", state: "done", live: false, has_notes: false, mtime: now() - 86400, started_at: now() - 90000, finished_at: now() - 86400, outcome: "accepted", reactivatable: true },
   { slug: "legacy-export", dir: `${DEFAULT_DIR}/exports`, model: "", color: "", state: "done", live: false, has_notes: false, mtime: now() - 172800, finished_at: now() - 172800, outcome: "accepted", reactivatable: false },
   { slug: "spike-graphql-12", display_slug: "spike-graphql", dir: `${DEFAULT_DIR}/api`, model: "", color: "purple", state: "done", live: false, has_notes: true, mtime: now() - 400000, finished_at: now() - 400000, archived: true },
 ];
@@ -30,14 +28,14 @@ for (const j of jobs) {
   forms.set(j.slug, {
     slug: j.slug, name: j.name ?? "", dir: j.dir, model: j.model, color: j.color, spec: j.state === "draft" && j.slug === "flaky-ci" ? "" : `Investigate ${j.slug.replace(/-/g, " ")} and open a PR.\n\n- read the failing tests first\n- keep the diff small`,
     notes: j.has_notes ? `Started from the #${j.slug} thread. Check the staging dashboard after.` : "",
-    state: j.state, editable: j.state === "draft" && !j.archived, archived: !!j.archived, mtime: j.mtime, links: j.links ?? [],
+    state: j.state, editable: j.state === "draft" && !j.archived, archived: !!j.archived, mtime: j.mtime,
   });
 }
 const order = { draft: [], working: [], blocked: [], done: [] };
 
 const find = (slug) => jobs.find((j) => j.slug === slug);
 const touch = (j, patch) => Object.assign(j, patch, { mtime: now() });
-const syncForm = (j) => { const f = forms.get(j.slug); if (f) Object.assign(f, { state: j.state, color: j.color, editable: j.state === "draft" && !j.archived, archived: !!j.archived, mtime: j.mtime, links: j.links ?? [] }); };
+const syncForm = (j) => { const f = forms.get(j.slug); if (f) Object.assign(f, { state: j.state, color: j.color, editable: j.state === "draft" && !j.archived, archived: !!j.archived, mtime: j.mtime }); };
 
 function board() {
   const sorted = [...jobs].sort((a, b) => {
@@ -79,7 +77,7 @@ const server = http.createServer(async (req, res) => {
     if (!b.slug || find(b.slug)) return err(res, 409, "slug taken");
     const nj = { slug: b.slug, name: (b.name ?? "").trim(), dir: DEFAULT_DIR, model: "", color: "", state: "draft", live: false, has_notes: false, mtime: now() };
     jobs.push(nj);
-    const f = { slug: nj.slug, name: nj.name, dir: nj.dir, model: "", color: "", spec: "", notes: "", state: "draft", editable: true, archived: false, mtime: nj.mtime, links: [] };
+    const f = { slug: nj.slug, name: nj.name, dir: nj.dir, model: "", color: "", spec: "", notes: "", state: "draft", editable: true, archived: false, mtime: nj.mtime };
     forms.set(nj.slug, f);
     return send(res, 200, f);
   }
@@ -105,16 +103,6 @@ const server = http.createServer(async (req, res) => {
     case "/api/job/color": if (b.color && !["red", "blue", "green", "yellow", "purple", "orange", "pink", "cyan"].includes(b.color)) return err(res, 400, "unknown colour"); touch(j, { color: b.color }); break;
     case "/api/job/rename": { if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(b.to || "")) return err(res, 409, "invalid"); if (b.to !== j.slug && find(b.to)) return err(res, 409, "taken"); const name = (b.name ?? "").trim(); const f = forms.get(j.slug); forms.delete(j.slug); touch(j, { slug: b.to, name: name || undefined }); if (f) { f.slug = b.to; f.name = name; forms.set(b.to, f); } syncForm(j); return send(res, 200, { ok: true, slug: b.to }); }
     case "/api/job/notes": { const f = forms.get(j.slug); if (f) f.notes = b.text ?? ""; touch(j, { has_notes: !!(b.text ?? "").trim() }); break; }
-    case "/api/job/links": {
-      j.links = j.links ?? [];
-      const rank = (l) => [-(l.pinned_at ?? 0), -l.id];
-      const order = () => j.links.sort((x, y) => rank(x).reduce((d, v, i) => d || v - rank(y)[i], 0));
-      if (b.op === "add") { if (!/^https?:\/\//.test(b.url || "")) return err(res, 409, "bad URL"); const pr = /github\.com\/[^/]+\/[^/]+\/pull\/\d+/.test(b.url); const link = { id: nextLinkId++, kind: pr ? "github_pr" : /github\.com/.test(b.url) ? "github" : /slack\.com/.test(b.url) ? "slack" : /linear\.app/.test(b.url) ? "linear" : "url", url: b.url, mentions: 1, yours: true, pinned_at: now(), ...(pr ? { status: "open", status_at: now() } : {}) }; j.links.push(link); order(); touch(j, {}); syncForm(j); return send(res, 200, { ok: true, link }); }
-      if (b.op === "remove") { j.links = j.links.filter((l) => l.id !== b.id); touch(j, {}); break; }
-      if (b.op === "pin") { const l = j.links.find((x) => x.url === b.url); if (l) { l.pinned_at = now(); order(); syncForm(j); } return send(res, 200, { ok: true, pinned: !!l }); }
-      if (b.op === "unpin") { const l = j.links.find((x) => x.id === b.id); if (!l) return err(res, 404, "no such link"); delete l.pinned_at; order(); break; }
-      return err(res, 400, "bad op");
-    }
     case "/api/job/saveform": { const f = forms.get(j.slug); if (!f) return err(res, 404, "no such job"); if (!f.editable) return err(res, 409, "not editable"); if (b.mtime && b.mtime !== f.mtime) return err(res, 409, "edited elsewhere — reload"); Object.assign(f, { dir: b.dir ?? f.dir, model: b.model ?? f.model, spec: b.spec ?? f.spec }); touch(j, { dir: f.dir, model: f.model }); f.mtime = j.mtime; return send(res, 200, { ok: true, mtime: f.mtime }); }
     default: return err(res, 404, "not found");
   }

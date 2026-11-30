@@ -63,6 +63,16 @@ describe("ThreadTabs", () => {
     expect(tabs[2]).not.toHaveClass("attention");
   });
 
+  it("marks a tab with its issue and open PRs", () => {
+    const working = threads.map((t) => (t.id === 4 ? { ...t, issue: "https://github.com/o/r/issues/7", prs: ["https://github.com/o/r/pull/12", "https://github.com/o/r/pull/13"] } : t));
+    render(<ThreadTabs slug="multi" threads={working} current={0} onSelect={() => {}} onToast={() => {}} />);
+    const ci = screen.getByRole("tab", { name: /CI/ });
+    expect(ci.querySelector(".thread-work")).toHaveTextContent("#7 ⇡2");
+    expect(ci.getAttribute("title")).toMatch(/issue https:\/\/github\.com\/o\/r\/issues\/7/);
+    expect(ci.getAttribute("title")).toMatch(/open PRs https:\/\/github\.com\/o\/r\/pull\/12, https:\/\/github\.com\/o\/r\/pull\/13/);
+    expect(screen.getByRole("tab", { name: /Multi/ }).querySelector(".thread-work")).toBeNull();
+  });
+
   it("selects a tab on click", () => {
     const onSelect = vi.fn();
     render(<ThreadTabs slug="multi" threads={threads} current={0} onSelect={onSelect} onToast={() => {}} />);

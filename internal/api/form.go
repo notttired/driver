@@ -11,30 +11,21 @@ import (
 
 // jobForm is GET /api/job/form and the answer to /api/job/create.
 type jobForm struct {
-	Slug     string    `json:"slug"`
-	Name     string    `json:"name"`
-	Dir      string    `json:"dir"`
-	Model    string    `json:"model"`
-	Color    string    `json:"color"`
-	Notes    string    `json:"notes"`
-	State    string    `json:"state"`
-	Editable bool      `json:"editable"`
-	Archived bool      `json:"archived"`
-	MTime    int64     `json:"mtime"`
-	Links    []webLink `json:"links"`
+	Slug     string `json:"slug"`
+	Name     string `json:"name"`
+	Dir      string `json:"dir"`
+	Model    string `json:"model"`
+	Color    string `json:"color"`
+	Notes    string `json:"notes"`
+	State    string `json:"state"`
+	Editable bool   `json:"editable"`
+	Archived bool   `json:"archived"`
+	MTime    int64  `json:"mtime"`
 }
 
 func isNotFound(err error) bool { return errors.Is(err, store.ErrNotFound) }
 
 func (a *API) formFor(j *store.Job) (*jobForm, error) {
-	links, err := a.Svc.Store.ListLinks(j.ID)
-	if err != nil {
-		return nil, err
-	}
-	wl := webLinksFrom(links)
-	if wl == nil {
-		wl = []webLink{}
-	}
 	slug := j.Slug
 	if j.Archived() {
 		slug = j.ArchivedName
@@ -42,7 +33,7 @@ func (a *API) formFor(j *store.Job) (*jobForm, error) {
 	return &jobForm{
 		Slug: slug, Name: j.Name, Dir: j.Dir, Model: j.Model, Color: j.Color, Notes: j.Notes,
 		State: jobs.DisplayState(j), Editable: jobs.Editable(j), Archived: j.Archived(),
-		MTime: j.UpdatedAt, Links: wl,
+		MTime: j.UpdatedAt,
 	}, nil
 }
 

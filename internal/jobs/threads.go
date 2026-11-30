@@ -18,6 +18,9 @@ import (
 	"driver/internal/util"
 )
 
+// threadKey names one tab for the daemon's bookkeeping: "<job id>/t<thread id>".
+func threadKey(j *store.Job, t *store.Thread) string { return fmt.Sprintf("%d/t%d", j.ID, t.ID) }
+
 // ThreadSessionName is the tmux session a tab runs in: the one recorded,
 // else the fresh name.
 func ThreadSessionName(j *store.Job, t *store.Thread) string {
@@ -208,7 +211,6 @@ func (s *Service) addThread(j *store.Job, src, name string, copySession func(src
 			_ = s.Tmux.KillSession(sess)
 		}
 		_ = os.RemoveAll(tdir)
-		_ = s.Store.DeleteKV(scanOffsetKey(threadKey(j, t)))
 		if derr := s.Store.DeleteThread(t.ID); derr != nil {
 			log.Printf("thread %s/%s: %v; and the half-made thread could not be removed: %v", j.Slug, name, err, derr)
 		}
@@ -226,11 +228,6 @@ func (s *Service) addThread(j *store.Job, src, name string, copySession func(src
 			if err := pi.AppendNote(sessionFile, pi.ForkType, forkNote(from, t, time.Now()), time.Now()); err != nil {
 				return undo(err)
 			}
-		}
-		// the copied conversation's links are the job's already: the
-		// thread's scanner starts at its end
-		if fi, err := os.Stat(sessionFile); err == nil {
-			_ = s.Store.SetKV(scanOffsetKey(threadKey(j, t)), strconv.FormatInt(fi.Size(), 10))
 		}
 	}
 	if piBin == "" {
@@ -623,8 +620,6 @@ func (s *Service) dropThreads(j *store.Job) error {
 				return Refuse("%v", err)
 			}
 		}
-		_ = s.Store.DeleteKV(scanOffsetKey(threadKey(j, t)))
-		_ = s.Store.DeleteKV(scanPendingKey(threadKey(j, t)))
 	}
 	_ = s.Store.DeleteKV(tabOrderKey(j))
 	_ = s.Store.DeleteKV(doneTabsKey(j))

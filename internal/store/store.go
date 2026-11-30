@@ -33,8 +33,6 @@ var (
 	ErrStaleRev = errors.New("stale rev")
 	// ErrSlugTaken is returned when a slug is already held by an active job.
 	ErrSlugTaken = errors.New("slug taken")
-	// ErrDuplicate is returned by AddLink when (job_id, url) already exists.
-	ErrDuplicate = errors.New("duplicate")
 )
 
 // Store wraps the single *sql.DB handle for driver.db.

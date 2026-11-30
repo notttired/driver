@@ -21,7 +21,6 @@ const form = (slug: string, name: string): JobForm => ({
   editable: false,
   archived: false,
   mtime: 1,
-  links: [],
 });
 
 function Harness({ onForked, before }: { onForked: (slug: string, name: string) => void; before?: () => Promise<void> }) {

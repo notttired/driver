@@ -19,7 +19,16 @@ function fixtureBoard(): WebBoard {
         state: "working",
         live: true,
         pi: { state: "working", tool: "bash", ts: NOW - 5 },
-        links: [{ id: 1, kind: "github_pr", url: "https://github.com/acme/search/pull/482", status: "open", mentions: 1 }],
+        threads: [
+          {
+            id: 3,
+            name: "search-reindex",
+            live: true,
+            pi: { state: "working", tool: "bash", ts: NOW - 5 },
+            issue: "https://github.com/acme/search/issues/480",
+            prs: ["https://github.com/acme/search/pull/482"],
+          },
+        ],
       }),
       makeJob({ slug: "onboarding-copy", dir: "/Users/me/src/web", state: "blocked", live: true, pi: { state: "idle", ts: NOW - 100 }, attention: true }),
       makeJob({ slug: "rate-limits", dir: "/Users/me/src/gateway", state: "done", finished_at: NOW - 86400 }),
@@ -59,7 +68,6 @@ function installFetch(board: WebBoard) {
           editable: job.state === "draft" && !job.archived,
           archived: !!job.archived,
           mtime: job.mtime,
-          links: job.links ?? [],
         });
       }
       case "/api/job/conversation":
@@ -135,12 +143,13 @@ describe("BoardView (DOM smoke test)", () => {
     expect(within(col("done")).getAllByText(/✓ done/)).toHaveLength(2);
     expect(within(col("draft")).getAllByText("draft")).toHaveLength(2);
 
-    // the notes mark and the PR chip (an anchor that opens in a new tab)
+    // the notes mark, and the card's work: its tabs' issue and open PR (anchors that open in a new tab)
     expect(within(col("draft")).getByTitle("has notes")).toBeInTheDocument();
     const chip = within(col("working")).getByText("#482").closest("a");
     expect(chip).not.toBeNull();
     expect(chip).toHaveAttribute("target", "_blank");
-    expect(chip).toHaveClass("pr-open");
+    expect(chip).toHaveClass("kind-pr");
+    expect(within(col("working")).getByText("#480").closest("a")).toHaveClass("kind-issue");
 
     // the archived job is in the drawer under DONE, not in a column
     const drawer = document.querySelector<HTMLElement>(".archive-drawer")!;
@@ -257,10 +266,8 @@ describe("BoardView (DOM smoke test)", () => {
     expect(within(overlay).getByPlaceholderText(/notes to self/).closest(".side-panel")).not.toHaveAttribute("hidden");
     expect(within(overlay).getByRole("tab", { name: /NOTES/ })).toHaveAttribute("aria-selected", "true");
     expect(overlay.querySelector(".convo-panel")).toHaveAttribute("hidden");
-    // links: a URL box only — no label field; a PR chip on the board reads as #N
-    expect(within(overlay).getByLabelText("link url")).toBeInTheDocument();
-    expect(within(overlay).queryByLabelText("link label")).toBeNull();
-    expect(screen.getByText("#482")).toBeInTheDocument();
+    // no links panel: a job's links are its tabs' work
+    expect(within(overlay).queryByLabelText("link url")).toBeNull();
     expect(requests.some((r) => r.startsWith("GET /api/job/form?slug=stripe-webhooks"))).toBe(true);
 
     await act(async () => {
@@ -269,19 +276,18 @@ describe("BoardView (DOM smoke test)", () => {
     expect(overlay).toHaveAttribute("hidden");
   });
 
-  it("pins a link you open from its chip on a card, without opening the card", async () => {
+  it("opens a work chip without opening the card, and shows the tab in view's work in the overlay's head", async () => {
     render(<App />);
-    const chip = (await screen.findByText("#482")).closest("a")!;
-    fireEvent.click(chip);
-    await waitFor(() =>
-      expect(bodies).toContainEqual({
-        path: "/api/job/links",
-        slug: "search-reindex",
-        op: "pin",
-        url: "https://github.com/acme/search/pull/482",
-      }),
-    );
+    fireEvent.click((await screen.findByText("#482")).closest("a")!);
     expect(document.getElementById("job-overlay")!).toHaveAttribute("hidden");
+    expect(bodies).toEqual([]);
+
+    fireEvent.click(screen.getByText("search-reindex").closest(".card")!);
+    const overlay = document.getElementById("job-overlay")!;
+    await waitFor(() => expect(overlay).not.toHaveAttribute("hidden"));
+    const head = overlay.querySelector<HTMLElement>(".panel-head")!;
+    expect(within(head).getByText("#480").closest("a")).toHaveAttribute("href", "https://github.com/acme/search/issues/480");
+    expect(within(head).getByText("#482").closest("a")).toHaveAttribute("href", "https://github.com/acme/search/pull/482");
   });
 
   it("retries every pi in BLOCKED that failed or exited, threads too, from the BLOCKED head, and one from its overlay", async () => {
@@ -377,7 +383,7 @@ describe("BoardView (DOM smoke test)", () => {
     fireEvent.click((await screen.findByText("search-reindex")).closest(".card")!);
     const overlay = document.getElementById("job-overlay")!;
     fireEvent.click(await within(overlay).findByRole("button", { name: /STOP/ }));
-    await waitFor(() => expect(bodies.filter((b) => b.path === "/api/job/thread")).toEqual([{ path: "/api/job/thread", slug: "search-reindex", op: "stop", id: 0 }]));
+    await waitFor(() => expect(bodies.filter((b) => b.path === "/api/job/thread")).toEqual([{ path: "/api/job/thread", slug: "search-reindex", op: "stop", id: 3 }]));
     expect(bodies.some((b) => b.path === "/api/stop")).toBe(false);
   });
 

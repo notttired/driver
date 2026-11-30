@@ -156,28 +156,6 @@ func rootOf(dir string) string {
 	return dir
 }
 
-var prPathRe = regexp.MustCompile(`^/[^/]+/[^/]+/pull/\d+/?$`)
-
-// LinkKind derives a link's kind from its URL (docs/DESIGN.md "Job model").
-func LinkKind(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return "url"
-	}
-	host := strings.ToLower(u.Hostname())
-	switch {
-	case host == "github.com" && prPathRe.MatchString(u.Path):
-		return "github_pr"
-	case host == "github.com" || strings.HasSuffix(host, ".github.com"):
-		return "github"
-	case host == "slack.com" || strings.HasSuffix(host, ".slack.com"):
-		return "slack"
-	case host == "linear.app" || strings.HasSuffix(host, ".linear.app"):
-		return "linear"
-	}
-	return "url"
-}
-
 var prPageRe = regexp.MustCompile(`(?i)^(https?://(?:github\.com|delta\.shopify\.io)/[^/?#]+/[^/?#]+/pull/\d+)(?:[/?#]|$)`)
 
 func LinkURL(raw string) string {

@@ -133,8 +133,9 @@ function fieldsOf(j: WebJob, t: WebThread | null, column: string, token: StatusT
   if (token.detail) out.push({ text: token.detail.replace(/^\S+\s/, ""), weight: W.tool, why: token.detail });
   if (j.pi?.error) out.push({ text: j.pi.error, weight: W.tool, why: j.pi.error });
   if (j.model) out.push({ text: j.model, weight: W.model, why: j.model });
-  for (const l of j.links ?? []) {
-    const shown = l.url.replace(/^https?:\/\//, "");
+  for (const url of [t?.issue ?? "", ...(t?.prs ?? [])]) {
+    if (!url) continue;
+    const shown = url.replace(/^https?:\/\//, "");
     out.push({ text: shown, weight: W.link, why: shown });
   }
   return out;

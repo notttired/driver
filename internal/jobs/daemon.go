@@ -3,7 +3,6 @@ package jobs
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -45,10 +44,6 @@ type Daemon struct {
 	tabState     map[string]string
 	tabHold      map[string]int
 	tabReason    map[string]string
-	scanner      *sessionScanner
-	prBackoff    map[string]time.Time // PR url → last failed gh call
-	ghMissing    bool
-	prBusy       atomic.Bool // a refreshPRs run is in flight
 
 	Banner    func(Notice)
 	mu        sync.Mutex
@@ -73,8 +68,6 @@ func NewDaemon(svc *Service) *Daemon {
 		tabHold:      map[string]int{},
 		tabReason:    map[string]string{},
 		listeners:    map[chan Notice]struct{}{},
-		scanner:      newSessionScanner(svc.Store),
-		prBackoff:    map[string]time.Time{},
 	}
 	d.Banner = d.banner
 	st := Status{PID: os.Getpid(), StartedAt: time.Now().Unix()}
@@ -249,28 +242,6 @@ func (d *Daemon) tick() (live int, firstErr error) {
 			delete(d.tabReason, key)
 		}
 	}
-	for _, j := range jobs {
-		threads, err := d.svc.Store.ListThreads(j.ID)
-		if err != nil {
-			note(err)
-			continue
-		}
-		for _, t := range threads {
-			if t.PiSession != "" {
-				note(d.scanner.scanThread(j, t))
-			}
-		}
-	}
-	// gh round trips (up to 3 × 10s) must not stall the heartbeat: refresh in
-	// the background, never more than one run at a time
-	if d.prBusy.CompareAndSwap(false, true) {
-		go func() {
-			defer d.prBusy.Store(false)
-			if err := d.refreshPRs(now); err != nil {
-				log.Printf("pr refresh: %v", err)
-			}
-		}()
-	}
 	return live, firstErr
 }
 
@@ -413,106 +384,19 @@ func appleScriptString(s string) string {
 	return `"` + s + `"`
 }
 
-// prFreshness is how old a PR status may be before it is re-polled.
-const prFreshness = 60
-
-// prPerTick caps gh calls per tick.
-const prPerTick = 3
-
-// refreshPRs re-polls up to three stale github_pr links with
-// `gh pr view <url> --json state,isDraft`. A failing gh leaves the status
-// untouched and backs that URL off for a minute.
-func (d *Daemon) refreshPRs(now int64) error {
-	if d.ghMissing {
-		return nil
-	}
-	links, err := d.svc.Store.StalePRLinks(now-prFreshness, prPerTick*4)
-	if err != nil {
-		return err
-	}
-	if len(links) == 0 {
-		return nil
-	}
-	gh, err := exec.LookPath("gh")
-	if err != nil {
-		d.ghMissing = true
-		log.Printf("gh not found on PATH: PR statuses will not refresh")
-		return nil
-	}
-	polled := 0
-	for _, l := range links {
-		if polled >= prPerTick {
-			break
-		}
-		if t, ok := d.prBackoff[l.URL]; ok && time.Since(t) < prFreshness*time.Second {
-			continue
-		}
-		polled++
-		status, err := ghPRStatus(gh, l.URL)
-		if err != nil {
-			d.prBackoff[l.URL] = time.Now()
-			log.Printf("pr %s: %v", l.URL, err)
-			continue
-		}
-		delete(d.prBackoff, l.URL)
-		if err := d.svc.Store.SetLinkStatus(l.ID, status, now); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// ghPRStatus maps gh's {state, isDraft} onto open|draft|merged|closed.
-func ghPRStatus(gh, url string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, gh, "pr", "view", url, "--json", "state,isDraft").Output()
-	if err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) && len(ee.Stderr) > 0 {
-			return "", fmt.Errorf("gh pr view: %s", util.OneLine(string(ee.Stderr), 200))
-		}
-		return "", fmt.Errorf("gh pr view: %w", err)
-	}
-	var v struct {
-		State   string `json:"state"`
-		IsDraft bool   `json:"isDraft"`
-	}
-	if err := json.Unmarshal(out, &v); err != nil {
-		return "", fmt.Errorf("gh pr view: parse: %w", err)
-	}
-	return mapPRState(v.State, v.IsDraft), nil
-}
-
-func mapPRState(state string, draft bool) string {
-	switch strings.ToUpper(state) {
-	case "MERGED":
-		return "merged"
-	case "CLOSED":
-		return "closed"
-	case "OPEN":
-		if draft {
-			return "draft"
-		}
-		return "open"
-	}
-	return ""
-}
-
 // followThreadSession keeps a tab's pi_session on the file pi is writing. pi can leave
 // the file it was launched on without leaving the job: its /fork (a new
 // session holding the branch up to the chosen message) and /new both create
 // `<timestamp>_<id>.jsonl` beside it, and /resume switches to any file;
 // status.json's `session` names the current one. When that is another regular
-// file in the tab's dir the tab follows it: pi_session moves — the record, the
-// link scanner, reactivate and fork all read it — the scanner forgets its
-// offset so the new file is read from its start (attaching is idempotent),
-// and t carries the new path for the rest of the tick. A file
+// file in the tab's dir the tab follows it: pi_session moves — the record,
+// reactivate and fork all read it — and t carries the new path for the rest
+// of the tick. A file
 // outside the tab's dir is not followed (the tab's dir IS pi_session's
 // directory) and is logged once; a path pi has not written yet (a /new
 // before its first message) is left for a later tick.
 func (d *Daemon) followThreadSession(j *store.Job, t *store.Thread, session string) error {
-	moved, err := d.follow(threadKey(j, t), j.Slug+" · "+t.Name, t.PiSession, d.svc.Cfg.ThreadDir(j, t), session, func(path string) error {
+	_, err := d.follow(threadKey(j, t), j.Slug+" · "+t.Name, t.PiSession, d.svc.Cfg.ThreadDir(j, t), session, func(path string) error {
 		if err := d.svc.Store.UpdateThreadFields(t.ID, map[string]any{"pi_session": path}); err != nil {
 			return err
 		}
@@ -521,9 +405,6 @@ func (d *Daemon) followThreadSession(j *store.Job, t *store.Thread, session stri
 	})
 	if err != nil {
 		return fmt.Errorf("%s · %s: follow session %s: %w", j.Slug, t.Name, filepath.Base(session), err)
-	}
-	if moved {
-		return d.scanner.forget(threadKey(j, t))
 	}
 	return nil
 }

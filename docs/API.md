@@ -48,7 +48,6 @@ type WebJob = {
                                // error: blocked only — pi's last turn ended in this error
                                // (it gave up after its own retries: "Connection error." …)
   has_notes: boolean;
-  links?: WebLink[];           // in display order (below)
   started_at?: number;
   finished_at?: number;
   mtime: number;               // updated_at, for the age label
@@ -73,18 +72,6 @@ type WebThread = {
 };
 
 type WebLane = { id: number; name: string };
-
-type WebLink = {
-  id: number;
-  kind: 'github_pr' | 'github' | 'slack' | 'linear' | 'url';
-  url: string;                 // no label: the UI shows "#N" for a PR, else the host
-                               // in its page's form: no #fragment or trailing slash, a PR's sub-pages are the PR
-  status?: 'open' | 'draft' | 'merged' | 'closed';   // github_pr only, '' until first poll
-  status_at?: number;
-  mentions: number;            // messages that carry the URL, yours and pi's (a link added by hand counts one)
-  yours?: boolean;             // you mentioned it in a message or added it by hand
-  pinned_at?: number;          // you opened it, pinned it or added it by hand (unix seconds); `unpin` clears it
-};
 ```
 
 A job's `state` and `pi` fold its threads together: working while any pi
@@ -94,8 +81,7 @@ card's), else ready. Wherever a request names a tab (`"thread"`, `"id"`,
 open tab, else (a done job) the first tab DONE recorded, else the tab closed
 last; a job with no tab at all is a refusal (409).
 
-A job's links come in display order: the pinned ones (`pinned_at`), the last
-pinned first, then the rest, newest first.
+A job's links are its tabs' work: each `WebThread`'s `issue` and `prs`.
 
 Within one display state the array order IS the column order (see `/api/reorder`).
 WORKING and BLOCKED read in arrival order: a job the daemon moves there (pi
@@ -144,7 +130,7 @@ look at the tab. The job's `attention` is also on while any tab's is.
 | `POST /api/job/color` | `{"slug", "color"}`; `""` clears; allowed in every state | unknown colour (400) |
 | `POST /api/job/rename` | `{"slug", "to", "name"?}` → `{"ok": true, "slug": "<to>"}`: `to` is the new slug (rules below), `name` the new display name (whitespace-collapsed, ≤ 200 characters; `""` or absent = the job goes by its slug). Either may stay as it is. Allowed in every state; when the slug changes on a live job its tmux session is renamed too | taken · invalid · name too long (400) |
 | `POST /api/job/thread` | `{"slug", "op": "open", "from"?: number, "name"}` → `{"ok": true, "thread": WebThread}`: another pi on the job in a tmux session of its own (`drv-<slug>-<id>-t<thread id>`), resumed on a copy of thread `from`'s conversation as it stands; the thread keeps the job's column until its pi reports. `{"slug", "op": "close", "id"}`: its pi is closed (session killed); the thread and its conversation stay with the job and its record stays readable. `{"slug", "op": "stop", "id"}`: Escape into its pane. `{"slug", "op": "retry", "id"}`: as `/api/retry`, for that pi. `{"slug", "op": "rename", "id", "name"}` (a tab's name, not the card's). The last open tab cannot be closed, whichever it is. `{"slug", "op": "restore"}` → `{"ok": true, "thread": WebThread}`: the thread closed last comes back — its pi started again on its conversation, at its prompt — in the slot its tab had; again for the one closed before it. `{"slug", "op": "order", "order": number[]}`: the tabs' order, by id; ids that are not the job's are dropped, tabs left out follow in the order they were opened, a tab opened later goes last. Names are whitespace-collapsed, 1–60 characters. Answers after the session is up (the start timeout applies) | job not open (not started, done) · archived · dir gone · pi or tmux not found · tmux failure · empty name · closed thread · nothing to retry / no live session · no closed tab to bring back (text) · long name (400) · unknown thread (404) |
-| `POST /api/job/fork` | `{"slug", "to", "name"?}` → the fork's `JobForm`: a copy of the job — dir, model, colour, notes, links, and every open tab's conversation (each session file copied under a fresh session id, `parentSession` naming the original's), the tabs' names and order — as slug `to`, named `name` (same rules as rename), placed in the original's column right after it. A not-started draft's fork is a draft; a done job's fork is done (reactivate it to carry on from where the original stood, with the tabs it had open at DONE); an open job's fork (ready, working, blocked) gets a tmux session and pi for each tab, resumed on its copied conversation, keeps the original's column until its own pi reports, and answers after that session is up (the start timeout applies). Archived jobs cannot be forked — unarchive first | archived · slug taken · invalid slug · the original's own slug · name too long (400) · for an open job: dir gone · pi or tmux not found · tmux failure (text) |
+| `POST /api/job/fork` | `{"slug", "to", "name"?}` → the fork's `JobForm`: a copy of the job — dir, model, colour, notes, and every open tab's conversation (each session file copied under a fresh session id, `parentSession` naming the original's), the tabs' names and order — as slug `to`, named `name` (same rules as rename), placed in the original's column right after it. A not-started draft's fork is a draft; a done job's fork is done (reactivate it to carry on from where the original stood, with the tabs it had open at DONE); an open job's fork (ready, working, blocked) gets a tmux session and pi for each tab, resumed on its copied conversation, keeps the original's column until its own pi reports, and answers after that session is up (the start timeout applies). Archived jobs cannot be forked — unarchive first | archived · slug taken · invalid slug · the original's own slug · name too long (400) · for an open job: dir gone · pi or tmux not found · tmux failure (text) |
 | `GET /api/job/threads` | `?job_dir=<dir>` (a pi's `DRIVER_JOB_DIR`: its tab's dir) → `{"self": number, "threads": [{"id", "name", "state"}]}` — the job's tabs oldest first, closed ones included, `state` ∈ working \| waiting \| exited \| closed; `self` is the asking pi's tab. pi's way in | unknown dir (404) |
 | `POST /api/job/threads/update` | `{"job_dir", "seen": string[]}` → `{"text": string, "carried": [{"thread", "entry"}], "peers": number, "self": {"id", "name", "from"?}}`: what the other threads said that the asking pi has not seen — every message of yours to them and their final answers whose entry id is not in `seen`, as text for the model (`""` when nothing is new), the (thread, entry) pairs it carries, how many other threads the job has (open or closed), who is asking: its tab's id and name, and the name of the thread it was opened from; and that tab's work, `"issue": string` and `"prs": string[]`. The extension calls it with every message of yours (docs/DESIGN.md "Threads: shared context") | unknown dir (404) |
 | `GET /api/job/threads/history` | `?job_dir=<dir>&thread=<id>` → `{"text": string}`: that thread's whole conversation — every message, tool call and result, results cut to 2000 characters | unknown dir or thread (404) · bad thread (400) |
@@ -158,10 +144,8 @@ look at the tab. The job's `attention` is also on while any tab's is.
 | `POST /api/settings/open` | `{"pane": "full-disk-access" \| "files" \| "automation" \| "binary"}`: System Settings on that Privacy & Security pane; `binary` shows the installed driver in the Finder | unknown pane (400) |
 | `GET /api/job/notes` | `?slug=<slug>` or `?job_dir=<dir>` → `{"text": string}`. `job_dir` is pi's way in (`DRIVER_JOB_DIR`; the job whose session files live there, whatever it was renamed to); the notes panel polls by slug | unknown job (404) |
 | `POST /api/job/notes` | `{"slug" or "job_dir", "text", "op"?}`; `op` absent or `"replace"`: full replace; `"append"`: `text` added at the end after a blank line (the text alone when the notes are empty). Allowed in every state | > 64000 runes · nothing to add (400) · unknown op (400) |
-| `POST /api/job/links` | `{"slug", "op": "add", "url"}` → `{"ok": true, "link": WebLink}` (yours, pinned); `{"slug", "op": "remove", "id"}` → `{"ok": true}`; `{"slug", "op": "pin", "url"}` → `{"ok": true, "pinned": boolean}` — the job's link for that URL, in any form of it, is pinned (`false` when the job has no such link; the board posts it for every link you open, wherever you click it, and for the links panel's 📌); `{"slug", "op": "unpin", "id"}` → `{"ok": true}`. The daemon adds links on its own too: every URL in your messages and in pi's replies, and the PR a `gh pr create` prints (docs/DESIGN.md "Link detection") | bad URL (must be http/https) · duplicate url (the same page under another URL too) |
 | `POST /api/job/seen` | `{"slug", "thread"?: number}`: you are looking at that tab: clears its `attention` and the card's own (the overlay posts it for the tab in view; no rev bump, nothing else changes) | unknown thread (404) |
 | `POST /api/job/open` | open the job's directory in the editor: `DRIVER_EDITOR` with the dir appended, else `code <dir>`, else `open -b com.microsoft.VSCode <dir>` (⌘-click on a card); allowed in every state, no state write | dir missing/not a directory · the editor command failed (its first output line) · it did not return within 15s |
-| `POST /api/pr-attach` | `{"slug", "url"}` — idempotent add of a `github_pr` link, counted as added by hand (used by the daemon's own scanner; kept public for scripts) → `{"ok": true, "attached": boolean}` | not a GitHub PR URL |
 
 Slug rules: `^[a-z0-9][a-z0-9-]{0,63}$`, unique among non-archived jobs.
 
@@ -180,7 +164,6 @@ type JobForm = {
   editable: boolean;           // dir/model editable: a not-started draft only (and not archived)
   archived: boolean;
   mtime: number;               // seconds; echo back on save for the optimistic lock
-  links: WebLink[];
 };
 ```
 
@@ -230,12 +213,6 @@ type WebMessage = {
   error?: string;              // end === 'error': pi's errorMessage
 };
 ```
-
-## Browser tabs
-
-`GET /api/tabs` → `{"browser": "Google Chrome", "running": true, "tabs": [{"url", "title", "window", "index", "active"}]}`
-
-The open http(s) tabs of the operator's browser (`DRIVER_BROWSER`, default `Google Chrome`; any Chromium-family browser with Chrome's AppleScript dictionary works), windows front to back, `window`/`index` 1-based, `active` marking each window's selected tab. A browser with no process answers `running: false` and an empty list rather than being launched. 503 with a sentence when macOS has not granted driver Automation access to the browser (System Settings › Privacy & Security › Automation) or the browser does not answer within 20s. The links panel's `⊞ tabs` picker is the only consumer; attaching is the ordinary `/api/job/links` add of the tab's URL.
 
 ## Terminal
 

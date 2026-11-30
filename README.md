@@ -23,7 +23,7 @@ knob: [docs/DESIGN.md](docs/DESIGN.md). The wire contract: [docs/API.md](docs/AP
   (`xcode-select --install`); Xcode is optional.
 - Go ≥ 1.24, Node ≥ 22 (with npm), tmux.
 - `pi` ≥ 1.4 on your PATH.
-- `gh` (authenticated) for pull-request status on link chips — optional.
+- `gh` (authenticated) for pi to keep GitHub issues current — optional.
 
 ## Install
 
@@ -78,7 +78,7 @@ the shell that ran `make install`.
 | `DRIVER_PI` | `pi` on PATH | the pi binary |
 | `DRIVER_PI_FLAGS` | `-a` | extra pi flags (trust project files); set empty to pass none |
 | `DRIVER_NOTIFY` | on | `off` disables macOS notifications |
-| `DRIVER_BROWSER` | `Google Chrome` | the browser whose open tabs the links panel's `⊞ tabs` picker lists (any Chromium-family browser) |
+| `DRIVER_BROWSER` | `Google Chrome` | the browser whose front tab ⌘⇧V reads (any Chromium-family browser) |
 | `DRIVER_EDITOR` | VS Code | the command ⌘-click runs with the job's directory appended (`cursor`, `code -r`, `zed`…); unset = `code <dir>`, or `open -b com.microsoft.VSCode <dir>` when the `code` CLI is not on PATH |
 | `DRIVER_BIN_DIR` | `~/.local/bin` | where `make install` puts the binary |
 | `DRIVER_APP_DIR` | `/Applications` | where `make install-mac` puts Driver.app |
@@ -101,15 +101,17 @@ form instead — directory, model, START — until it is started again.)
 **Reading it.** Click a card for the job overlay: the live pane on the left;
 on the right, a record of the conversation — what you typed and pi's final
 answer to each message, without the narration between tool calls, each as a
-card a few lines tall that opens whole when clicked — with the links beneath,
-and NOTES beside CONVERSATION in its head to show your notes in its place. The pane is the real tmux session — type in it
+card a few lines tall that opens whole when clicked — with NOTES beside
+CONVERSATION in its head to show your notes in its place. The pane is the real tmux session — type in it
 exactly as you would in a terminal (`tmux attach -t drv-<slug>-<id>-t<n>` works too),
 ⌘← / ⌘→ jump to the start / end of the line in pi's editor as they do anywhere
 else on the Mac, ⌘⌫ deletes the whole line, and ⌘-click a URL in it to open it
 in your browser.
-Cards show state and age, and up to five link chips (the pinned ones first,
-then the newest; "+N" counts the rest) — a PR's chip shows its
-open/draft/merged/closed.
+Cards show state and age, and what their tabs work on: each issue (`◇#N`, or
+its host) and each open pull request (`#N`), once each. The overlay's head
+shows the same for the tab in view, and each tab carries a small mark of its
+own (`#N ⇡2`: its issue and how many open PRs it has). Click one to open it in
+your browser.
 **⌘-click a card** (or the directory in the overlay's head) to open that
 directory in VS Code — the window that already has it, else a new one.
 
@@ -218,7 +220,9 @@ closed and when the issue is done. While a tab has an issue, pi keeps that
 issue current without being asked: it assigns it to you when it takes it
 over, keeps its steps true, links its PRs, says when it is blocked and
 closes it when the work has merged — never posting the same thing twice —
-and asks you first before touching an issue someone else wrote or owns.
+and asks you first before touching an issue someone else wrote or owns. A
+tab's issue and PRs are the job's links: Driver no longer gathers every URL
+from the conversation.
 
 **Skills.** Driver ships pi skills of its own and offers them to every pi it
 runs, next to your own. `github-issues` plans and files GitHub issues: one
@@ -250,7 +254,7 @@ says what is missing. For Slack, copy a message's link in Slack and ⌘V it:
 pi's Slack tool reads the thread. Anything else: copy it, ⌘V it. Scripts can
 use the same door: `POST /api/job/paste`.
 
-**Notes, the record and links.** Notes are yours — autosaved, and pi reads
+**Notes and the record.** Notes are yours — autosaved, and pi reads
 or changes them only when you ask it to ("save that to my notes", "what's in
 my notes?", "tidy my notes"): its `driver_notes` tool reads them, adds to the
 end after a blank line, or rewrites them whole. What pi writes shows in the
@@ -260,21 +264,10 @@ pi to the new file a `/fork` or `/new` inside it starts): each of your
 messages, then the last thing pi said before it stopped (an interrupted or
 failed turn is marked as such). pi's answers render as markdown — headings,
 lists, code, tables — your messages stay as typed, and URLs in either are
-clickable. Links are
-any URL, shown as the PR number or the host (no labels); GitHub PRs, GitHub,
-Slack and Linear are recognised by kind and PR status is polled with `gh`. Every
-URL in your messages to pi and in its replies lands in the job's links by
-itself (tool output is not scanned, apart from the PR a `gh pr create` prints);
-add others by hand, or remove any with ✕. Click or ⌘-click a link to open it in
-your browser. The links you have opened, added by hand or pinned with 📌 (📌
-again unpins) sit on top, the last pinned first; the rest follow, newest first.
-The list shows five at a time and scrolls for the rest.
-A page is linked once: the same URL with another `#…` or a trailing `/` is the
-same link, and every page of a GitHub or Delta pull request (its files,
-changes, a commit) is the pull request.
+clickable.
 Rename (the name on the card; the slug follows), recolour and **fork** cards
-from the overlay: a fork is a copy — conversation, notes, links, directory,
-model, and every open tab — under the name you give it, placed beside the
+from the overlay: a fork is a copy — notes, directory, model, and every open
+tab — under the name you give it, placed beside the
 original in its column; an open job's fork gets a pi for each tab, resumed on
 its copied conversation, in the same order and under the same names, and a
 done job's fork is done until you reactivate it, which brings back the tabs
@@ -282,7 +275,8 @@ the original had open at DONE. ⌘K, from anywhere (a job's
 overlay too), opens the palette: every pane on the board — each job and each
 of its threads, archived jobs last — with its column and status, narrowing as
 you type to what the words are found in (names, slugs, directories, columns,
-states such as "needs you", links, models, the tool pi is in, thread names);
+states such as "needs you", tabs' issues and PRs, models, the tool pi is in,
+thread names);
 ↑↓ move, ⏎ opens the pane, ⌘⏎ opens its directory in the editor, Esc
 closes. ⌘N opens NEW JOB. A
 notification arrives when a tab's pi stops on its own or exits — one per
@@ -294,10 +288,7 @@ open on that tab; without the app, or until you allow it, the daemon
 posts it as before and a click leads nowhere. The card
 wears a ring until you open it (with threads, until you have looked at
 every tab that stopped); WORKING and BLOCKED keep their cards in the
-order they arrived. The `⊞ tabs`
-button lists your browser's open tabs; click one to attach it. The first time,
-macOS asks whether driver may control Google Chrome — allow it, or flip it later
-under System Settings › Privacy & Security › Automation.
+order they arrived.
 
 In Driver.app: ⌘= / ⌘- / ⌘0 zoom the board; links open in your default browser.
 
@@ -328,8 +319,8 @@ and app bundles. Nothing here reads or writes kraken's paths.
   otherwise. It is a tmux server option, so driver cannot set it per session;
   add the line and restart tmux (`tmux kill-server` when nothing else is
   running in it).
-- **`⊞ tabs` says macOS has not let driver read Chrome's tabs.** Reading
-  open tabs goes over Apple events, which need a one-time Automation grant for
+- **⌘⇧V says macOS has not let driver read Chrome's tabs.** Reading
+  the front tab goes over Apple events, which need a one-time Automation grant for
   the process that asks: under launchd that is `driver` itself, in `make dev`
   it is your terminal. Allow it in System Settings › Privacy & Security ›
   Automation (or re-run after denying the prompt by mistake: toggle it there).

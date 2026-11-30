@@ -11,8 +11,8 @@ export const SESSION_ENDED = "session ended — reactivate to continue";
 
 /** URLs in the pane — plain text (web-links addon) or OSC 8 hyperlinks —
  *  open in the browser on ⌘-click, as in any macOS terminal. */
-export function activatePaneLink(e: Pick<MouseEvent, "metaKey" | "ctrlKey">, url: string, onOpen?: (url: string) => void): void {
-  if (isOpenClick(e) && openExternal(url)) onOpen?.(url);
+export function activatePaneLink(e: Pick<MouseEvent, "metaKey" | "ctrlKey">, url: string): void {
+  if (isOpenClick(e)) openExternal(url);
 }
 
 /** `ws(s)://<host>/api/term?slug=…[&thread=N]` — same origin, so the vite
@@ -50,7 +50,6 @@ export interface TerminalPaneProps {
    *  exits (dead pane, last screen); false for done jobs, whose session was
    *  killed: the pane shows the ended banner without connecting */
   attach: boolean;
-  onOpenLink?: (url: string) => void;
 }
 
 interface Ended {
@@ -63,10 +62,8 @@ interface Ended {
  * fit, `exit` in right before the server closes). A 404/409 before the
  * upgrade closes the socket at once, which lands in the same banner.
  */
-export function TerminalPane({ slug, thread = 0, attach, onOpenLink }: TerminalPaneProps) {
+export function TerminalPane({ slug, thread = 0, attach }: TerminalPaneProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
-  const onOpenLinkRef = useRef(onOpenLink);
-  onOpenLinkRef.current = onOpenLink;
   const [ended, setEnded] = useState<Ended | null>(attach ? null : { code: null });
   const [connected, setConnected] = useState(false);
 
@@ -77,7 +74,7 @@ export function TerminalPane({ slug, thread = 0, attach, onOpenLink }: TerminalP
     const host = hostRef.current;
     if (!host) return;
 
-    const activate = (e: MouseEvent, url: string) => activatePaneLink(e, url, (u) => onOpenLinkRef.current?.(u));
+    const activate = (e: MouseEvent, url: string) => activatePaneLink(e, url);
     const term = new Terminal({
       fontFamily: "'IBM Plex Mono', Menlo, Monaco, monospace",
       fontSize: 12,

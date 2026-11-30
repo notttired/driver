@@ -64,16 +64,13 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/settings/open", a.settingsOpen)
 	mux.HandleFunc("/api/job/seen", a.tabAction("seen", a.Svc.MarkSeen))
 	mux.HandleFunc("/api/job/notes", a.jobNotes)
-	mux.HandleFunc("/api/job/links", a.jobLinks)
 	mux.HandleFunc("/api/job/conversation", a.jobConversation)
 	mux.HandleFunc("/api/job/open", a.action("open", func(j jobReq) error { return a.Svc.OpenEditor(j.job) }))
-	mux.HandleFunc("/api/pr-attach", a.prAttach)
 	mux.HandleFunc("/api/job/form", a.jobForm)
 	mux.HandleFunc("/api/job/saveform", a.jobSaveForm)
 	mux.HandleFunc("/api/job/create", a.jobCreate)
 	mux.HandleFunc("/api/dirs", a.dirs)
 	mux.HandleFunc("/api/models", a.modelsHandler)
-	mux.HandleFunc("/api/tabs", a.tabsHandler)
 	mux.HandleFunc("/api/term", a.term)
 }
 

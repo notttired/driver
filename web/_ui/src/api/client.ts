@@ -4,7 +4,6 @@
 
 import type {
   AddLaneResult,
-  AddLinkResult,
   BrowserContext,
   BrowserProbeResult,
   CreateJobBody,
@@ -16,13 +15,11 @@ import type {
   ModelsResponse,
   OkResponse,
   OpenThreadResult,
-  PinLinkResult,
   RenameResult,
   SaveFormResult,
   SettingsInfo,
   WebBoard,
   WebConversation,
-  TabsResponse,
 } from "../lib/types.ts";
 import type { Column } from "../lib/columns.ts";
 
@@ -116,7 +113,6 @@ export const fetchDirs = (q: string, signal?: AbortSignal) =>
 export const fetchModels = (signal?: AbortSignal) =>
   getJSON<ModelsResponse>("/api/models", signal);
 
-export const fetchTabs = (signal?: AbortSignal) => getJSON<TabsResponse>("/api/tabs", signal);
 
 /** The record of a job's conversation: your messages and pi's final answers.
  *  thread 0 (or absent) is the job's first tab; else that thread's. */
@@ -230,18 +226,6 @@ export const fetchJobNotes = (slug: string, signal?: AbortSignal) =>
 
 export const saveJobNotes = (slug: string, text: string) =>
   postJSON<OkResponse>("/api/job/notes", { slug, text });
-
-export const addJobLink = (slug: string, url: string) =>
-  postJSON<AddLinkResult>("/api/job/links", { slug, op: "add", url });
-
-export const removeJobLink = (slug: string, id: number) =>
-  postJSON<OkResponse>("/api/job/links", { slug, op: "remove", id });
-
-export const pinJobLink = (slug: string, url: string) =>
-  postJSON<PinLinkResult>("/api/job/links", { slug, op: "pin", url });
-
-export const unpinJobLink = (slug: string, id: number) =>
-  postJSON<OkResponse>("/api/job/links", { slug, op: "unpin", id });
 
 // ------------------------------------------------------------- the editor
 

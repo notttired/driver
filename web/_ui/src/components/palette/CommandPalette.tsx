@@ -25,7 +25,7 @@ export interface CommandPaletteProps {
  * ⌘K: a popup over everything with one box to type in and, beneath it, every
  * pane on the board — each job and each of its threads — with its status,
  * narrowing to what the typed words are found in (lib/palette.ts: names,
- * slugs, directories, columns, states, links, models, tools, thread names).
+ * slugs, directories, columns, states, tabs' issues and PRs, models, tools, thread names).
  * ↑↓ move, Enter opens the pane, ⌘-Enter opens the job's directory in the
  * editor, Escape or the scrim closes. Mounted only while open, so opening is
  * a fresh box every time.

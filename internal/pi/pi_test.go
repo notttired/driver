@@ -7,47 +7,6 @@ import (
 	"testing"
 )
 
-func TestReadNewLinesPartial(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "s.jsonl")
-	if err := os.WriteFile(p, []byte("{\"a\":1}\n{\"b\":2}\n{\"c\":"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	lines, off, err := ReadNewLines(p, 0)
-	if err != nil || len(lines) != 2 || off != 16 {
-		t.Fatalf("lines=%d off=%d err=%v", len(lines), off, err)
-	}
-	if string(lines[1]) != `{"b":2}` {
-		t.Fatalf("line = %q", lines[1])
-	}
-	// nothing new, partial line still pending
-	lines, off2, _ := ReadNewLines(p, off)
-	if len(lines) != 0 || off2 != off {
-		t.Fatalf("partial consumed: %d %d", len(lines), off2)
-	}
-	// complete the line
-	f, _ := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
-	f.WriteString("3}\n\n")
-	f.Close()
-	lines, off3, _ := ReadNewLines(p, off)
-	if len(lines) != 1 || string(lines[0]) != `{"c":3}` {
-		t.Fatalf("completed line: %q", lines)
-	}
-	st, _ := os.Stat(p)
-	if off3 != st.Size() {
-		t.Fatalf("off3 = %d, size %d", off3, st.Size())
-	}
-	// truncation restarts at 0
-	os.WriteFile(p, []byte("{\"z\":0}\n"), 0o644)
-	lines, off4, _ := ReadNewLines(p, off3)
-	if len(lines) != 1 || off4 != 8 {
-		t.Fatalf("after truncate: %d %d", len(lines), off4)
-	}
-	// missing file
-	if l, o, err := ReadNewLines(filepath.Join(t.TempDir(), "nope"), 7); l != nil || o != 7 || err != nil {
-		t.Fatal("missing file must be a no-op")
-	}
-}
-
 const callLine = `{"type":"message","id":"a1","parentId":"p","timestamp":"t","message":{"role":"assistant","content":[{"type":"text","text":"opening"},{"type":"thinking","thinking":"hm"},{"type":"toolCall","id":"call_1","name":"bash","arguments":{"command":"git push && gh pr create --fill"}}],"stopReason":"toolUse"}}`
 const resultLine = `{"type":"message","id":"a2","parentId":"a1","timestamp":"t","message":{"role":"toolResult","toolCallId":"call_1","toolName":"bash","content":[{"type":"text","text":"Creating pull request\nhttps://github.com/o/r/pull/12\n"}],"isError":false}}`
 
@@ -64,16 +23,12 @@ func TestParseEntry(t *testing.T) {
 		t.Fatalf("call: %+v", e)
 	}
 	tc := e.ToolCalls[0]
-	if tc.ID != "call_1" || tc.Name != "bash" || !IsPRCreateCommand(tc.Command) {
+	if tc.ID != "call_1" || tc.Name != "bash" || !strings.Contains(tc.Command, "gh pr create") {
 		t.Fatalf("toolcall = %+v", tc)
 	}
 	e, ok = ParseEntry([]byte(resultLine))
 	if !ok || e.Role != "toolResult" || e.Result == nil || e.Result.ToolCallID != "call_1" {
 		t.Fatalf("result: %+v", e)
-	}
-	urls := DetectPRURLs(e.Result.Text)
-	if len(urls) != 1 || urls[0] != "https://github.com/o/r/pull/12" {
-		t.Fatalf("urls = %v", urls)
 	}
 }
 
@@ -87,47 +42,10 @@ func TestParseUserEntry(t *testing.T) {
 	if e.Text != "see https://linear.app/t/issue/X-1\nand (https://example.com/doc).\n" {
 		t.Fatalf("text = %q", e.Text)
 	}
-	if got := DetectURLs(e.Text); len(got) != 2 || got[0] != "https://linear.app/t/issue/X-1" || got[1] != "https://example.com/doc" {
-		t.Fatalf("urls = %v", got)
-	}
 	// a bare-string content, as older pi versions wrote it
 	e, _ = ParseEntry([]byte(`{"type":"message","message":{"role":"user","content":"plain https://a.b/c"}}`))
 	if e.Text != "plain https://a.b/c\n" {
 		t.Fatalf("string content: %q", e.Text)
-	}
-}
-
-func TestDetectURLs(t *testing.T) {
-	text := "look at https://linear.app/t/issue/X-1, then [doc](https://example.com/a?b=1&c=2) and <https://en.wikipedia.org/wiki/Foo_(bar)>;" +
-		" again https://linear.app/t/issue/X-1. HTTP://Example.org/x! `https://code.example/q` not ftp://x nor https:// alone, https://e.com/a).  http://localhost:8080/p"
-	want := []string{
-		"https://linear.app/t/issue/X-1",
-		"https://example.com/a?b=1&c=2",
-		"https://en.wikipedia.org/wiki/Foo_(bar)",
-		"HTTP://Example.org/x",
-		"https://code.example/q",
-		"https://e.com/a",
-		"http://localhost:8080/p",
-	}
-	got := DetectURLs(text)
-	if strings.Join(got, " ") != strings.Join(want, " ") {
-		t.Fatalf("\n got %q\nwant %q", got, want)
-	}
-	if got := DetectURLs("nothing here, https://. neither"); len(got) != 0 {
-		t.Fatalf("hostless: %v", got)
-	}
-}
-
-func TestDetectPRURLs(t *testing.T) {
-	got := DetectPRURLs("see https://github.com/a/b/pull/1. and (https://github.com/a/b/pull/1) then https://github.com/a/b-c.d/pull/22/files https://github.com/a/b/issues/3")
-	if len(got) != 2 || got[0] != "https://github.com/a/b/pull/1" || got[1] != "https://github.com/a/b-c.d/pull/22" {
-		t.Fatalf("got %v", got)
-	}
-	if !IsPRURL("https://github.com/a/b/pull/7") || IsPRURL("https://github.com/a/b/pull/7/files") || IsPRURL("https://github.com/a/b") {
-		t.Fatal("IsPRURL")
-	}
-	if !IsPRCreateCommand("cd x &&  gh  pr   create -t 'x'") || IsPRCreateCommand("gh pr view 3") {
-		t.Fatal("IsPRCreateCommand")
 	}
 }
 

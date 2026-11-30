@@ -9,7 +9,6 @@ import {
   fetchModels,
   killJob,
   openJobDir,
-  pinJobLink,
   queueJob,
   reactivateJob,
   retryJob,
@@ -31,7 +30,7 @@ import { DEFAULT_SPLIT, MAX_SPLIT, MIN_SPLIT, SPLIT_KEY, clampSplit, splitFromPo
 import { ConversationPanel } from "./ConversationPanel.tsx";
 import { ForkButton, ForkRow, suggestForkName, useForkControl, type ForkControlState } from "./ForkControl.tsx";
 import { LaunchForm } from "./LaunchForm.tsx";
-import { LinksPanel } from "./LinksPanel.tsx";
+import { WorkChips, tabWork } from "../board/chips/WorkChips.tsx";
 import { NotesPanel } from "./NotesPanel.tsx";
 import { Overlay, type Mutate } from "./Overlay.tsx";
 import { RenameButton, RenameRow, useRenameControl, type RenameControlState } from "./RenameControl.tsx";
@@ -67,7 +66,7 @@ export interface JobOverlayProps {
  * state. Body: pi's pane once the job is opened (a draft whose pi is up,
  * working, blocked, done), the launch form (dir, model, START) for a
  * not-started draft; sidebar: notes and the conversation record side by
- * side, links beneath. The body is keyed by slug — a rename or a different job
+ * side; the head carries the tab in view's issue and open PRs. The body is keyed by slug — a rename or a different job
  * is a fresh mount — while the rename and fork controls and the auto-close
  * rule live up here where they survive that remount.
  */
@@ -270,7 +269,6 @@ function JobPanel({
     }
   };
 
-  const openLink = (url: string) => void mutate(() => pinJobLink(slug, url));
 
   const tok = statusToken(job ?? { state: form?.state ?? "draft" });
   const dir = job?.dir ?? form?.dir ?? "";
@@ -429,6 +427,7 @@ function JobPanel({
           {archived ? "■ archived" : tok.text}
           {tok.detail ? <i className="tool">{tok.detail}</i> : null}
         </span>
+        <WorkChips work={tabWork(cur)} />
         {dir ? (
           <span
             className="dir"
@@ -482,7 +481,7 @@ function JobPanel({
                 />
               ) : null}
               <Suspense fallback={<div className="editor-hint">loading terminal…</div>}>
-                <TerminalPane key={`${slug}:${cur.id}`} slug={slug} thread={cur.id} attach={attach} onOpenLink={openLink} />
+                <TerminalPane key={`${slug}:${cur.id}`} slug={slug} thread={cur.id} attach={attach} />
               </Suspense>
             </>
           )}
@@ -527,7 +526,6 @@ function JobPanel({
                   pi={cur.pi ?? job?.pi}
                   head={sideHead}
                   hidden={side !== "conversation"}
-                  onOpenLink={openLink}
                 />
                 <NotesPanel
                   slug={slug}
@@ -538,14 +536,6 @@ function JobPanel({
                   registerFlush={registerNotesFlush}
                 />
               </div>
-              <LinksPanel
-                slug={slug}
-                links={job?.links ?? form.links}
-                onChanged={() => {
-                  void board.refetch();
-                  void loadForm();
-                }}
-              />
             </>
           ) : null}
         </aside>

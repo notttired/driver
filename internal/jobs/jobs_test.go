@@ -2,10 +2,8 @@ package jobs
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -470,20 +468,6 @@ func TestSlugColorKind(t *testing.T) {
 	if _, err := CleanName(strings.Repeat("a", MaxNameLen+1)); !errors.Is(err, ErrBadInput) {
 		t.Errorf("CleanName over the limit: %v", err)
 	}
-	kinds := map[string]string{
-		"https://github.com/o/r/pull/12":   "github_pr",
-		"https://github.com/o/r/pull/12/":  "github_pr",
-		"https://github.com/o/r/issues/12": "github",
-		"https://gist.github.com/x":        "github",
-		"https://foo.slack.com/archives/C": "slack",
-		"https://linear.app/t/issue/X-1":   "linear",
-		"https://example.com/":             "url",
-	}
-	for u, k := range kinds {
-		if got := LinkKind(u); got != k {
-			t.Errorf("%s: %s want %s", u, got, k)
-		}
-	}
 	if ValidLinkURL("ftp://x") || ValidLinkURL("github.com/x") || !ValidLinkURL("http://x/y") {
 		t.Error("ValidLinkURL")
 	}
@@ -522,358 +506,6 @@ func tabOn(st *store.Store, j *store.Job, session string) *store.Thread {
 	tab := &store.Thread{JobID: j.ID, Name: j.Slug, PiSession: session}
 	st.CreateThread(tab)
 	return tab
-}
-
-func TestPRScanner(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "d.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	j := &store.Job{Slug: "s", State: "working"}
-	st.CreateJob(j)
-	sess := filepath.Join(t.TempDir(), "session.jsonl")
-	tab := tabOn(st, j, sess)
-	call := `{"type":"message","id":"a1","message":{"role":"assistant","content":[{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"gh pr create --fill"}},{"type":"toolCall","id":"c2","name":"bash","arguments":{"command":"ls"}}]}}` + "\n"
-	os.WriteFile(sess, []byte(`{"type":"session","version":3}`+"\n"+call+`{"type":"message","id":"a2","message":{"role":"toolResult","toolCallId":"c2","content":[{"type":"text","text":"https://github.com/o/r/pull/99"}]}}`+"\n"), 0o644)
-	sc := newSessionScanner(st)
-	if err := sc.scanThread(j, tab); err != nil {
-		t.Fatal(err)
-	}
-	if ls, _ := st.ListLinks(j.ID); len(ls) != 0 {
-		t.Fatalf("a non-create result must not attach: %+v", ls)
-	}
-	if v, _ := st.GetKV(scanPendingKey(threadKey(j, tab))); v != `["c1"]` {
-		t.Fatalf("pending = %q", v)
-	}
-	// restart: a fresh scanner reloads pending from kv, then the result lands
-	sc = newSessionScanner(st)
-	f, _ := os.OpenFile(sess, os.O_APPEND|os.O_WRONLY, 0)
-	f.WriteString(`{"type":"message","id":"a3","message":{"role":"toolResult","toolCallId":"c1","content":[{"type":"text","text":"https://github.com/o/r/pull/12\nhttps://github.com/o/r/pull/12\n"}]}}` + "\n" + `{"type":"usage"}` + "\n" + `{"partial":`)
-	f.Close()
-	if err := sc.scanThread(j, tab); err != nil {
-		t.Fatal(err)
-	}
-	ls, _ := st.ListLinks(j.ID)
-	if len(ls) != 1 || ls[0].URL != "https://github.com/o/r/pull/12" || ls[0].Kind != "github_pr" || ls[0].Mentions != 1 || ls[0].Yours {
-		t.Fatalf("links = %+v", ls)
-	}
-	if _, err := st.GetKV(scanPendingKey(threadKey(j, tab))); err == nil {
-		t.Fatal("pending must be cleared")
-	}
-	off, _ := st.GetKV(scanOffsetKey(threadKey(j, tab)))
-	info, _ := os.Stat(sess)
-	if off == "" || off == "0" || off == strconv.FormatInt(info.Size(), 10) {
-		t.Fatalf("offset %q must stop before the partial line (size %d)", off, info.Size())
-	}
-	// rescanning is idempotent
-	if err := sc.scanThread(j, tab); err != nil {
-		t.Fatal(err)
-	}
-	if ls, _ := st.ListLinks(j.ID); len(ls) != 1 {
-		t.Fatal("rescan duplicated")
-	}
-	if mapPRState("OPEN", true) != "draft" || mapPRState("OPEN", false) != "open" || mapPRState("MERGED", false) != "merged" || mapPRState("CLOSED", false) != "closed" || mapPRState("?", false) != "" {
-		t.Error("mapPRState")
-	}
-}
-
-// TestConversationLinkScanner: every URL in your messages and in pi's
-// replies becomes a link of its detected kind; tool output is not scanned.
-func TestConversationLinkScanner(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "d.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	j := &store.Job{Slug: "u", State: "working"}
-	st.CreateJob(j)
-	sess := filepath.Join(t.TempDir(), "session.jsonl")
-	tab := tabOn(st, j, sess)
-	lines := []string{
-		`{"type":"session","version":3}`,
-		`{"type":"message","id":"u1","message":{"role":"user","content":[{"type":"text","text":"ticket https://linear.app/t/issue/X-1 and the PR https://github.com/o/r/pull/5. notes: (https://example.com/doc)"},{"type":"image","data":"x"}],"timestamp":1}}`,
-		`{"type":"message","id":"a1","message":{"role":"assistant","content":[{"type":"thinking","thinking":"https://example.com/thinking-is-private"},{"type":"text","text":"Reading https://example.com/pi-said-this first."},{"type":"toolCall","id":"c9","name":"bash","arguments":{"command":"curl -s https://example.com/in-the-command"}}]}}`,
-		`{"type":"message","id":"r1","message":{"role":"toolResult","toolCallId":"c9","toolName":"bash","content":[{"type":"text","text":"<a href=https://example.com/tool-output-is-not-scanned>"}]}}`,
-		`{"type":"message","id":"u2","message":{"role":"user","content":"https://linear.app/t/issue/X-1 again, plus http://host.local:8080/x","timestamp":2}}`,
-	}
-	os.WriteFile(sess, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
-	sc := newSessionScanner(st)
-	if err := sc.scanThread(j, tab); err != nil {
-		t.Fatal(err)
-	}
-	read := func() []string {
-		ls, _ := st.ListLinks(j.ID)
-		var got []string
-		for _, l := range ls {
-			got = append(got, fmt.Sprintf("%s %s %d yours=%v", l.Kind, l.URL, l.Mentions, l.Yours))
-		}
-		return got
-	}
-	want := []string{
-		"url http://host.local:8080/x 1 yours=true",
-		"url https://example.com/pi-said-this 1 yours=false",
-		"url https://example.com/doc 1 yours=true",
-		"github_pr https://github.com/o/r/pull/5 1 yours=true",
-		"linear https://linear.app/t/issue/X-1 2 yours=true",
-	}
-	if got := read(); strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("\n got %q\nwant %q", got, want)
-	}
-	// rescanning attaches nothing twice and counts nothing twice
-	st.DeleteKV(scanOffsetKey(threadKey(j, tab)))
-	if err := sc.scanThread(j, tab); err != nil {
-		t.Fatal(err)
-	}
-	if got := read(); strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("after a rescan\n got %q\nwant %q", got, want)
-	}
-}
-
-func TestLinkScannerOnePerPage(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "d.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	j := &store.Job{Slug: "pages", State: "working"}
-	st.CreateJob(j)
-	tab := tabOn(st, j, filepath.Join(t.TempDir(), "session.jsonl"))
-	lines := []string{
-		`{"type":"session","version":3}`,
-		`{"type":"message","id":"u1","message":{"role":"user","content":"review https://github.com/o/r/pull/5/files and https://example.com/doc/"}}`,
-		`{"type":"message","id":"a1","message":{"role":"assistant","content":[{"type":"text","text":"Replied on https://github.com/o/r/pull/5#discussion_r1 and https://github.com/o/r/pull/5#discussion_r2; https://example.com/doc#usage has it."}]}}`,
-	}
-	os.WriteFile(tab.PiSession, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
-	if err := newSessionScanner(st).scanThread(j, tab); err != nil {
-		t.Fatal(err)
-	}
-	ls, _ := st.ListLinks(j.ID)
-	var got []string
-	for _, l := range ls {
-		got = append(got, fmt.Sprintf("%s %s %d", l.Kind, l.URL, l.Mentions))
-	}
-	if want := []string{"url https://example.com/doc 2", "github_pr https://github.com/o/r/pull/5 2"}; strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("\n got %q\nwant %q", got, want)
-	}
-}
-
-func TestLinkArrival(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "d.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	sess := filepath.Join(t.TempDir(), "session.jsonl")
-	lines := []string{
-		`{"type":"session","version":3}`,
-		`{"type":"message","id":"u1","timestamp":"2026-10-28T13:00:00.000Z","message":{"role":"user","content":"see https://x.io/old"}}`,
-		`{"type":"message","id":"a1","timestamp":"2026-11-02T09:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"https://x.io/old again, and https://x.io/new"}]}}`,
-	}
-	body := strings.Join(lines, "\n") + "\n"
-	os.WriteFile(sess, []byte(body), 0o644)
-	read := func(j *store.Job) string {
-		ls, _ := st.ListLinks(j.ID)
-		var out []string
-		for _, l := range ls {
-			out = append(out, l.URL+" "+time.Unix(l.CreatedAt, 0).UTC().Format(time.RFC3339))
-		}
-		return strings.Join(out, "|")
-	}
-	want := "https://x.io/new 2026-11-02T09:00:00Z|https://x.io/old 2026-10-28T13:00:00Z"
-
-	scanned := &store.Job{Slug: "scanned", State: "working"}
-	st.CreateJob(scanned)
-	if err := newSessionScanner(st).scanThread(scanned, tabOn(st, scanned, sess)); err != nil {
-		t.Fatal(err)
-	}
-	if got := read(scanned); got != want {
-		t.Fatalf("\n got %s\nwant %s", got, want)
-	}
-
-	before := &store.Job{Slug: "before", State: "working"}
-	st.CreateJob(before)
-	btab := tabOn(st, before, sess)
-	st.AddLink(before.ID, "url", "https://x.io/new")
-	st.AddLink(before.ID, "url", "https://x.io/old")
-	st.SetKV(scanGenerationKey, scanGeneration)
-	st.SetKV(scanOffsetKey(threadKey(before, btab)), strconv.Itoa(len(body)))
-	st.SetKV(scanMentionsKey(threadKey(before, btab)), "0")
-	if err := newSessionScanner(st).scanThread(before, btab); err != nil {
-		t.Fatal(err)
-	}
-	if got := read(before); got != want {
-		t.Fatalf("a job scanned before arrivals were read\n got %s\nwant %s", got, want)
-	}
-}
-
-// TestMentionBackfill: a session scanned before mentions were counted is
-// read once more from its start to count them; the links you removed stay
-// removed, and what pi writes next is scanned as usual.
-func TestMentionBackfill(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "d.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	j := &store.Job{Slug: "b", State: "working"}
-	st.CreateJob(j)
-	tab := tabOn(st, j, filepath.Join(t.TempDir(), "session.jsonl"))
-	lines := []string{
-		`{"type":"session","version":3}`,
-		`{"type":"message","id":"u1","message":{"role":"user","content":"see https://x.io/kept"}}`,
-		`{"type":"message","id":"a1","message":{"role":"assistant","content":[{"type":"text","text":"https://x.io/kept and https://x.io/removed"},{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"gh pr create --fill"}}]}}`,
-		`{"type":"message","id":"r1","message":{"role":"toolResult","toolCallId":"c1","content":[{"type":"text","text":"https://github.com/o/r/pull/3"}]}}`,
-	}
-	body := strings.Join(lines, "\n") + "\n"
-	os.WriteFile(tab.PiSession, []byte(body), 0o644)
-	st.AddLink(j.ID, "url", "https://x.io/kept")
-	st.AddLink(j.ID, "github_pr", "https://github.com/o/r/pull/3")
-	st.SetKV(scanGenerationKey, scanGeneration)
-	st.SetKV(scanOffsetKey(threadKey(j, tab)), strconv.Itoa(len(body)))
-	st.SetKV(scanMentionsKey(threadKey(j, tab)), "0")
-
-	read := func() []string {
-		ls, _ := st.ListLinks(j.ID)
-		var got []string
-		for _, l := range ls {
-			got = append(got, fmt.Sprintf("%s %d yours=%v", l.URL, l.Mentions, l.Yours))
-		}
-		return got
-	}
-	sc := newSessionScanner(st)
-	if err := sc.scanThread(j, tab); err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"https://github.com/o/r/pull/3 1 yours=false", "https://x.io/kept 2 yours=true"}
-	if got := read(); strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("\n got %q\nwant %q", got, want)
-	}
-	if v, err := st.GetKV(scanMentionsKey(threadKey(j, tab))); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("the backfill mark must go once it caught up: %q %v", v, err)
-	}
-	if err := newSessionScanner(st).scanThread(j, tab); err != nil {
-		t.Fatal(err)
-	}
-	if got := read(); strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("a second scan counted again\n got %q\nwant %q", got, want)
-	}
-
-	f, _ := os.OpenFile(tab.PiSession, os.O_APPEND|os.O_WRONLY, 0)
-	f.WriteString(`{"type":"message","id":"a2","message":{"role":"assistant","content":[{"type":"text","text":"https://x.io/removed is back, https://x.io/kept too"}]}}` + "\n")
-	f.Close()
-	if err := sc.scanThread(j, tab); err != nil {
-		t.Fatal(err)
-	}
-	want = []string{"https://x.io/removed 1 yours=false", "https://github.com/o/r/pull/3 1 yours=false", "https://x.io/kept 3 yours=true"}
-	if got := read(); strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("after pi mentioned it again\n got %q\nwant %q", got, want)
-	}
-}
-
-// TestScanGeneration: offsets saved by an older scanner generation are
-// forgotten once, so a widened scanner rereads what is already on disk; the
-// same generation continues where it left off.
-func TestScanGeneration(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "d.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	j := &store.Job{Slug: "g", State: "working"}
-	st.CreateJob(j)
-	tab := tabOn(st, j, filepath.Join(t.TempDir(), "session.jsonl"))
-	os.WriteFile(tab.PiSession, []byte(`{"type":"message","message":{"role":"user","content":"see https://example.com/once"}}`+"\n"), 0o644)
-	if err := newSessionScanner(st).scanThread(j, tab); err != nil {
-		t.Fatal(err)
-	}
-	if v, _ := st.GetKV(scanGenerationKey); v != scanGeneration {
-		t.Fatalf("generation %q not recorded", v)
-	}
-	unlink := func() {
-		ls, _ := st.ListLinks(j.ID)
-		for _, l := range ls {
-			st.RemoveLink(j.ID, l.ID)
-		}
-	}
-	// same generation: a fresh scanner starts at the saved offset and sees nothing new
-	unlink()
-	if err := newSessionScanner(st).scanThread(j, tab); err != nil {
-		t.Fatal(err)
-	}
-	if ls, _ := st.ListLinks(j.ID); len(ls) != 0 {
-		t.Fatalf("same generation reread the file: %+v", ls)
-	}
-	// an older generation on disk: the offset is forgotten and the link comes back
-	st.SetKV(scanGenerationKey, "1")
-	if err := newSessionScanner(st).scanThread(j, tab); err != nil {
-		t.Fatal(err)
-	}
-	if ls, _ := st.ListLinks(j.ID); len(ls) != 1 || ls[0].URL != "https://example.com/once" {
-		t.Fatalf("older generation did not reread: %+v", ls)
-	}
-	if v, _ := st.GetKV(scanGenerationKey); v != scanGeneration {
-		t.Fatalf("generation %q after reread", v)
-	}
-}
-
-func TestFoldDuplicateLinks(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "d.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	svc := &Service{Store: st, Cfg: Config{Home: t.TempDir()}, Tmux: NewTmux()}
-	j, other := &store.Job{Slug: "dups"}, &store.Job{Slug: "other"}
-	st.CreateJob(j)
-	st.CreateJob(other)
-	add := func(job *store.Job, kind, url string, mentions ...[2]string) {
-		t.Helper()
-		l, _, err := st.AddLink(job.ID, kind, url)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, m := range mentions {
-			if err := st.AddMention(l.ID, m[0], m[1]); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	add(j, "github_pr", "https://github.com/o/r/pull/7", [2]string{"a1", "assistant"})
-	add(j, "github_pr", "https://github.com/o/r/pull/7#discussion_r1", [2]string{"a1", "assistant"}, [2]string{"a2", "assistant"})
-	add(j, "github", "https://github.com/o/r/pull/8/changes/abc", [2]string{"u1", "user"})
-	add(j, "github", "https://github.com/o/r/pull/8/files", [2]string{"a3", "assistant"})
-	add(j, "url", "https://example.com/doc", [2]string{"a3", "assistant"})
-	add(other, "url", "https://example.com/doc/", [2]string{"b1", "assistant"})
-	if _, err := st.PinLink(j.ID, "https://github.com/o/r/pull/7#discussion_r1", 300); err != nil {
-		t.Fatal(err)
-	}
-
-	if n, err := svc.FoldDuplicateLinks(); err != nil || n != 4 {
-		t.Fatalf("folded %d, %v", n, err)
-	}
-	read := func(job *store.Job) string {
-		ls, _ := st.ListLinks(job.ID)
-		var out []string
-		for _, l := range ls {
-			out = append(out, fmt.Sprintf("%s %s %d yours=%v pinned=%d", l.Kind, l.URL, l.Mentions, l.Yours, l.PinnedAt))
-		}
-		return strings.Join(out, "\n")
-	}
-	want := strings.Join([]string{
-		"github_pr https://github.com/o/r/pull/7 2 yours=false pinned=300",
-		"url https://example.com/doc 1 yours=false pinned=0",
-		"github_pr https://github.com/o/r/pull/8 2 yours=true pinned=0",
-	}, "\n")
-	if got := read(j); got != want {
-		t.Fatalf("links:\n%s\nwant:\n%s", got, want)
-	}
-	if got := read(other); got != "url https://example.com/doc 1 yours=false pinned=0" {
-		t.Fatalf("the other job's link: %s", got)
-	}
-	if n, err := svc.FoldDuplicateLinks(); err != nil || n != 0 {
-		t.Fatalf("a second pass folded %d, %v", n, err)
-	}
 }
 
 func TestCreateRename(t *testing.T) {
@@ -946,12 +578,6 @@ func TestFork(t *testing.T) {
 	if _, err := st.CreateJob(src); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.AddLink(src, "https://github.com/o/r/pull/9"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.AddLink(src, "https://example.com/doc"); err != nil {
-		t.Fatal(err)
-	}
 	aaa, _ := svc.Create("aaa", "", work, "")
 	zzz, _ := svc.Create("zzz", "", work, "")
 	if err := st.SetBoardColumn("draft", []int64{zzz.ID, src.ID, aaa.ID}); err != nil {
@@ -969,11 +595,6 @@ func TestFork(t *testing.T) {
 	}
 	if tabs, _ := st.ListThreads(fork.ID); len(tabs) != 0 {
 		t.Fatalf("a draft's fork has no tabs: %+v", tabs)
-	}
-	ls, _ := st.ListLinks(fork.ID)
-	if len(ls) != 2 || ls[0].URL != "https://example.com/doc" || ls[1].URL != "https://github.com/o/r/pull/9" || ls[1].Kind != "github_pr" ||
-		!ls[0].Yours || ls[0].Mentions != 1 || !ls[1].Yours || ls[1].Mentions != 1 {
-		t.Fatalf("fork links: %+v %+v", ls[0], ls[1])
 	}
 	order, _ := st.GetBoardOrder()
 	if want := []int64{zzz.ID, src.ID, fork.ID, aaa.ID}; !equalIDs(order["draft"], want) {
@@ -1075,9 +696,6 @@ func TestFork(t *testing.T) {
 	}
 	if back, _ := os.ReadFile(sessionFile); string(back) != transcript {
 		t.Error("the original transcript changed")
-	}
-	if off, err := st.GetKV(scanOffsetKey(threadKey(f2, f2Tab))); err != nil || off != strconv.Itoa(len(copied)) {
-		t.Errorf("fork scan offset %q %v (file is %d bytes)", off, err, len(copied))
 	}
 	order, _ = st.GetBoardOrder()
 	if want := []int64{done.ID, f2.ID}; !equalIDs(order["done"], want) {
@@ -1248,12 +866,6 @@ func TestFollowSession(t *testing.T) {
 	}
 	j, _ = st.GetJobBySlug("mover")
 	tab := tabOn(st, j, launched)
-	if err := d.scanner.scanThread(j, tab); err != nil { // the launch file: a link and a saved offset
-		t.Fatal(err)
-	}
-	if off, err := st.GetKV(scanOffsetKey(threadKey(j, tab))); err != nil || off == "0" {
-		t.Fatalf("offset after the first scan: %q %v", off, err)
-	}
 
 	// nothing to follow: no path, the launch file (also under another
 	// spelling), a file pi has not written yet, a file outside the job dir
@@ -1277,8 +889,7 @@ func TestFollowSession(t *testing.T) {
 	}
 
 	// pi's /fork: a new file beside the launch file holding the branch and
-	// then more, named by status.json → the job follows it, and the scanner
-	// starts over on the new file
+	// then more, named by status.json → the tab follows it
 	moved := filepath.Join(jobDir, "2026-10-29T13-19-45-964Z_0199f2a0-0000-7000-8000-000000000003.jsonl")
 	body := strings.Replace(header, "000000000002", "000000000003", 1) + line("a", "null", "see https://example.com/first") + line("b", `"a"`, "and https://example.com/moved")
 	if err := os.WriteFile(moved, []byte(body), 0o644); err != nil {
@@ -1293,29 +904,8 @@ func TestFollowSession(t *testing.T) {
 	if got, _ := st.GetThread(tab.ID); got.PiSession != moved {
 		t.Fatalf("stored tab after the move: %+v", got)
 	}
-	if v, err := st.GetKV(scanOffsetKey(threadKey(j, tab))); err == nil {
-		t.Fatalf("the scan offset must be forgotten, still %q", v)
-	}
 	if _, ok := d.elsewhere[threadKey(j, tab)]; ok {
 		t.Error("the outside note goes once the tab moved")
-	}
-	if err := d.scanner.scanThread(j, tab); err != nil {
-		t.Fatal(err)
-	}
-	if off, _ := st.GetKV(scanOffsetKey(threadKey(j, tab))); off != strconv.Itoa(len(body)) {
-		t.Fatalf("offset after rescanning the new file: %q (file is %d bytes)", off, len(body))
-	}
-	for _, u := range []string{"https://example.com/first", "https://example.com/moved"} {
-		l, created, err := st.AddLink(j.ID, "link", u)
-		if err != nil && !errors.Is(err, store.ErrDuplicate) {
-			t.Fatal(err)
-		}
-		if err == nil && created {
-			t.Errorf("%s should have been attached by the rescan", u)
-		}
-		if l != nil && l.Mentions != 1 {
-			t.Errorf("%s: %d mentions — the branch the new file copied is counted once", u, l.Mentions)
-		}
 	}
 	// the same path again changes nothing
 	if err := d.followThreadSession(j, tab, moved); err != nil || tab.PiSession != moved {

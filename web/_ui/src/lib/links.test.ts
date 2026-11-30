@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { isOpenClick, linkLabel, openExternal, prNumber, splitUrls, trimUrl } from "./links.ts";
+import { isOpenClick, openExternal, prNumber, splitUrls, trimUrl, workLabel } from "./links.ts";
 
 describe("link labels", () => {
-  it("reads a PR as #N and anything else as its host", () => {
+  it("reads a PR or a GitHub issue as #N and anything else as its host", () => {
     expect(prNumber("https://github.com/o/r/pull/482")).toBe("#482");
-    expect(prNumber("https://github.com/o/r/issues/4")).toBeNull();
-    expect(linkLabel({ kind: "github_pr", url: "https://github.com/o/r/pull/7" })).toBe("#7");
-    expect(linkLabel({ kind: "url", url: "https://www.example.com/a/b?c" })).toBe("example.com");
-    expect(linkLabel({ kind: "linear", url: "https://linear.app/t/issue/X-1" })).toBe("linear.app");
+    expect(prNumber("https://github.com/o/r/issues/4")).toBe("#4");
+    expect(workLabel("https://delta.shopify.io/shop/world/pull/2498984")).toBe("#2498984");
+    expect(workLabel("https://www.example.com/a/b?c")).toBe("example.com");
+    expect(workLabel("https://linear.app/t/issue/X-1")).toBe("linear.app");
   });
 });
 

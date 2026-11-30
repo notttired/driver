@@ -18,22 +18,6 @@ export type PiState =
   | "exited"
   | "silent";
 
-export type LinkKind = "github_pr" | "github" | "slack" | "linear" | "url";
-export type PRStatus = "open" | "draft" | "merged" | "closed";
-
-export interface WebLink {
-  id: number;
-  kind: LinkKind;
-  url: string;
-  status?: PRStatus;
-  /** unix seconds */
-  status_at?: number;
-  mentions: number;
-  yours?: boolean;
-  /** unix seconds */
-  pinned_at?: number;
-}
-
 export interface WebPi {
   state: PiState | string;
   tool?: string;
@@ -56,7 +40,6 @@ export interface WebJob {
   live: boolean;
   pi?: WebPi;
   has_notes: boolean;
-  links?: WebLink[];
   /** unix seconds */
   started_at?: number;
   /** unix seconds */
@@ -86,6 +69,10 @@ export interface WebThread {
   started_at?: number;
   /** its pi stopped on its own and the tab has not been looked at since: the tab wears a ring */
   attention?: boolean;
+  /** the issue the tab works on (any link), set by its pi */
+  issue?: string;
+  /** its open pull requests (any host), set by its pi */
+  prs?: string[];
 }
 
 export interface WebLane {
@@ -155,7 +142,6 @@ export interface JobForm {
   archived: boolean;
   /** unix seconds; echoed back on save for the optimistic lock */
   mtime: number;
-  links: WebLink[];
 }
 
 /** POST /api/job/create: dir "" means the daemon's default dir, model "" pi's default */
@@ -195,14 +181,6 @@ export interface SaveFormResult extends OkResponse {
   mtime: number;
 }
 
-export interface AddLinkResult extends OkResponse {
-  link: WebLink;
-}
-
-export interface PinLinkResult extends OkResponse {
-  pinned: boolean;
-}
-
 export interface AddLaneResult extends OkResponse {
   lane: WebLane;
 }
@@ -223,24 +201,6 @@ export interface ModelEntry {
 export interface ModelsResponse {
   models: ModelEntry[];
   default: string;
-}
-
-/** one open browser tab, from GET /api/tabs */
-export interface BrowserTab {
-  url: string;
-  title: string;
-  /** 1 = the front window */
-  window: number;
-  /** 1-based position within its window */
-  index: number;
-  /** the window's selected tab */
-  active: boolean;
-}
-
-export interface TabsResponse {
-  browser: string;
-  running: boolean;
-  tabs: BrowserTab[];
 }
 
 /** GET /api/context/browser: the browser's front tab, and how it reads as a paste */

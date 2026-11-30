@@ -50,12 +50,9 @@ describe("ConversationPanel", () => {
         { role: "assistant", text: "See [the PR](https://github.com/o/r/pull/7).", ts: 1793181660 },
       ],
     });
-    const onOpenLink = vi.fn();
-    render(<ConversationPanel slug="demo" opened pi={{ state: "idle", ts: 1 }} onOpenLink={onOpenLink} />);
-    fireEvent.click(await screen.findByRole("link", { name: "https://you.io/brief" }));
-    fireEvent.click(screen.getByRole("link", { name: "the PR" }));
-    fireEvent.click(screen.getByText(/look at/));
-    expect(onOpenLink.mock.calls).toEqual([["https://you.io/brief"], ["https://github.com/o/r/pull/7"]]);
+    render(<ConversationPanel slug="demo" opened pi={{ state: "idle", ts: 1 }} />);
+    expect(await screen.findByRole("link", { name: "https://you.io/brief" })).toHaveAttribute("href", "https://you.io/brief");
+    expect(screen.getByRole("link", { name: "the PR" })).toHaveAttribute("target", "_blank");
   });
 
   it("says when pi stopped without answering, and reads nothing before the job is opened", async () => {
@@ -173,16 +170,14 @@ describe("ConversationPanel cards", () => {
 
   it("does not toggle a card when a link in it is clicked", async () => {
     pretendLayout();
-    const onOpenLink = vi.fn();
     fetchConversation.mockResolvedValue({
       rev: "1",
       pending: false,
       messages: [{ role: "assistant", text: "see https://example.com/x " + "x".repeat(80), ts: 2 }],
     });
-    render(<ConversationPanel slug="demo" opened onOpenLink={onOpenLink} />);
+    render(<ConversationPanel slug="demo" opened />);
     const card = (await screen.findAllByRole("listitem"))[0]!;
     fireEvent.click(card.querySelector("a")!);
-    expect(onOpenLink).toHaveBeenCalledWith("https://example.com/x");
     expect(card).not.toHaveClass("expanded");
   });
 });

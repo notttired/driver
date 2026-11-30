@@ -33,7 +33,6 @@ type webJob struct {
 	Live          bool         `json:"live"`
 	Pi            *jobs.PiInfo `json:"pi,omitempty"`
 	HasNotes      bool         `json:"has_notes"`
-	Links         []webLink    `json:"links,omitempty"`
 	StartedAt     int64        `json:"started_at,omitempty"`
 	FinishedAt    int64        `json:"finished_at,omitempty"`
 	MTime         int64        `json:"mtime"`
@@ -48,29 +47,6 @@ type webJob struct {
 type webLane struct {
 	ID   int64  `json:"id"`
 	Name string `json:"name"`
-}
-
-type webLink struct {
-	ID       int64  `json:"id"`
-	Kind     string `json:"kind"`
-	URL      string `json:"url"`
-	Status   string `json:"status,omitempty"`
-	StatusAt int64  `json:"status_at,omitempty"`
-	Mentions int    `json:"mentions"`
-	Yours    bool   `json:"yours,omitempty"`
-	PinnedAt int64  `json:"pinned_at,omitempty"`
-}
-
-func webLinksFrom(ls []*store.Link) []webLink {
-	if len(ls) == 0 {
-		return nil
-	}
-	out := make([]webLink, 0, len(ls))
-	for _, l := range ls {
-		out = append(out, webLink{ID: l.ID, Kind: l.Kind, URL: l.URL, Status: l.Status, StatusAt: l.StatusAt,
-			Mentions: l.Mentions, Yours: l.Yours, PinnedAt: l.PinnedAt})
-	}
-	return out
 }
 
 // daemonOKWindow is how stale last_tick may be before the chrome shows the
@@ -101,10 +77,6 @@ func (a *API) buildBoard() (*webBoard, error) {
 		return nil, err
 	}
 	order, err := st.GetBoardOrder()
-	if err != nil {
-		return nil, err
-	}
-	links, err := st.ListAllLinks()
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +126,7 @@ func (a *API) buildBoard() (*webBoard, error) {
 			out = append(out, webJob{
 				Slug: j.Slug, Name: j.Name, Dir: j.Dir, Model: j.Model, Color: j.Color,
 				State: state, Outcome: j.Outcome, Live: live, Pi: obs.Pi,
-				HasNotes: j.Notes != "", Links: webLinksFrom(links[j.ID]),
+				HasNotes:  j.Notes != "",
 				StartedAt: j.StartedAt, FinishedAt: j.FinishedAt, MTime: j.UpdatedAt,
 				Reactivatable: j.State == "done", Attention: attention, Retryable: retryable,
 				Lane: j.LaneID, Threads: threads,
@@ -166,7 +138,7 @@ func (a *API) buildBoard() (*webBoard, error) {
 		out = append(out, webJob{
 			Slug: j.ArchivedName, DisplaySlug: j.Slug, Name: j.Name, Dir: j.Dir, Model: j.Model, Color: j.Color,
 			State: jobs.DisplayState(j), Outcome: j.Outcome, HasNotes: j.Notes != "",
-			Links: webLinksFrom(links[j.ID]), StartedAt: j.StartedAt, FinishedAt: j.FinishedAt,
+			StartedAt: j.StartedAt, FinishedAt: j.FinishedAt,
 			MTime: j.UpdatedAt, Archived: true,
 		})
 	}

@@ -264,53 +264,6 @@ func (a *API) notesJob(slug, jobDir string) (*store.Job, error) {
 	return a.Svc.Lookup(slug)
 }
 
-func (a *API) jobLinks(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Slug string `json:"slug"`
-		Op   string `json:"op"`
-		URL  string `json:"url"`
-		ID   int64  `json:"id"`
-	}
-	if !decodePost(w, r, &req) {
-		return
-	}
-	j, err := a.Svc.Lookup(req.Slug)
-	if err != nil {
-		writeFailure(w, "links", err)
-		return
-	}
-	switch req.Op {
-	case "add":
-		l, err := a.Svc.AddLink(j, req.URL)
-		if err != nil {
-			writeFailure(w, "links", err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "link": webLinksFrom([]*store.Link{l})[0]})
-	case "remove":
-		if err := a.Svc.RemoveLink(j, req.ID); err != nil {
-			writeLinkFailure(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-	case "pin":
-		pinned, err := a.Svc.PinLink(j, req.URL)
-		if err != nil {
-			writeFailure(w, "links", err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "pinned": pinned})
-	case "unpin":
-		if err := a.Svc.UnpinLink(j, req.ID); err != nil {
-			writeLinkFailure(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-	default:
-		writeError(w, http.StatusBadRequest, "op must be add, remove, pin or unpin")
-	}
-}
-
 // writeLinkFailure is writeFailure with "no such link" for the not-found case.
 func writeLinkFailure(w http.ResponseWriter, err error) {
 	if isNotFound(err) {
@@ -318,25 +271,4 @@ func writeLinkFailure(w http.ResponseWriter, err error) {
 		return
 	}
 	writeFailure(w, "links", err)
-}
-
-func (a *API) prAttach(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Slug string `json:"slug"`
-		URL  string `json:"url"`
-	}
-	if !decodePost(w, r, &req) {
-		return
-	}
-	j, err := a.Svc.Lookup(req.Slug)
-	if err != nil {
-		writeFailure(w, "pr-attach", err)
-		return
-	}
-	attached, err := a.Svc.AttachPR(j, req.URL)
-	if err != nil {
-		writeFailure(w, "pr-attach", err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "attached": attached})
 }

@@ -15,9 +15,8 @@ const jobs: WebJob[] = [
     live: true,
     model: "claude-opus-5-5",
     pi: { state: "working", tool: "bash", ts: NOW },
-    links: [{ id: 1, kind: "github_pr", url: "https://github.com/acme/search/pull/482", status: "open", mentions: 1 }],
     threads: [
-      { id: 3, name: "search-reindex", live: true, pi: { state: "working", tool: "bash", ts: NOW } },
+      { id: 3, name: "search-reindex", live: true, pi: { state: "working", tool: "bash", ts: NOW }, prs: ["https://github.com/acme/search/pull/482"] },
       { id: 4, name: "CI flake", live: true, pi: { state: "idle", reason: "idle", ts: NOW } },
     ],
   }),
@@ -47,9 +46,9 @@ describe("searchPalette", () => {
     expect(titles("sea")).toEqual(["search-reindex", "search-reindex · CI flake"]);
   });
 
-  it("searches everything on the board: dirs, links, model, column, lane, state, tool, thread names", () => {
+  it("searches everything on the board: dirs, a tab's issue and PRs, model, column, lane, state, tool, thread names", () => {
     expect(titles("payments")).toEqual(["Stripe webhooks retry"]);
-    expect(titles("pull/482")).toEqual(["search-reindex", "search-reindex · CI flake"]);
+    expect(titles("pull/482")).toEqual(["search-reindex"]);
     expect(titles("opus")).toEqual(["search-reindex", "search-reindex · CI flake"]);
     expect(titles("awaiting")).toEqual(["onboarding-copy"]);
     expect(titles("needs you")).toEqual(["search-reindex · CI flake", "onboarding-copy"]);

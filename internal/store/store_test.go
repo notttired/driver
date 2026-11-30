@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 )
 
@@ -141,265 +140,6 @@ func TestBoardOrder(t *testing.T) {
 	}
 }
 
-func TestLinks(t *testing.T) {
-	s := open(t)
-	id, _ := s.CreateJob(&Job{Slug: "l"})
-	l1, created, err := s.AddLink(id, "github_pr", "https://github.com/o/r/pull/1")
-	if err != nil || !created || l1.ID == 0 || l1.Kind != "github_pr" {
-		t.Fatalf("add: %v %v %+v", err, created, l1)
-	}
-	l1b, created, err := s.AddLink(id, "github_pr", "https://github.com/o/r/pull/1")
-	if err != nil || created || l1b.ID != l1.ID {
-		t.Fatalf("idempotent add: %v %v %+v", err, created, l1b)
-	}
-	l2, _, _ := s.AddLink(id, "url", "https://example.com")
-	if err := s.SetLinkStatus(l1.ID, "open", 100); err != nil {
-		t.Fatal(err)
-	}
-	ls, _ := s.ListLinks(id)
-	if len(ls) != 2 || ls[0].Kind != "url" || ls[0].URL != "https://example.com" || ls[1].Status != "open" || ls[1].StatusAt != 100 {
-		t.Fatalf("list: %+v %+v", ls[0], ls[1])
-	}
-	stale, _ := s.StalePRLinks(50, 3)
-	if len(stale) != 0 {
-		t.Fatalf("stale: %d", len(stale))
-	}
-	stale, _ = s.StalePRLinks(200, 3)
-	if len(stale) != 1 {
-		t.Fatalf("stale: %d", len(stale))
-	}
-	if err := s.RemoveLink(id, l2.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.RemoveLink(id, l2.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("remove twice: %v", err)
-	}
-	if err := s.RemoveLink(id+1, l1.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("remove under another job: %v", err)
-	}
-	all, _ := s.ListAllLinks()
-	if len(all[id]) != 1 {
-		t.Fatalf("all: %d", len(all[id]))
-	}
-	// cascade on delete
-	if err := s.DeleteJob(id); err != nil {
-		t.Fatal(err)
-	}
-	all, _ = s.ListAllLinks()
-	if len(all) != 0 {
-		t.Fatalf("links must cascade: %v", all)
-	}
-}
-
-func TestLinkOrderAndPins(t *testing.T) {
-	s := open(t)
-	id, _ := s.CreateJob(&Job{Slug: "order"})
-	other, _ := s.CreateJob(&Job{Slug: "other"})
-	add := func(url string, mentions ...[2]string) *Link {
-		t.Helper()
-		l, _, err := s.AddLink(id, "url", url)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, m := range mentions {
-			if err := s.AddMention(l.ID, m[0], m[1]); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return l
-	}
-	add("https://pi.io/oldest", [2]string{"e1", "assistant"})
-	add("https://pi.io/thrice", [2]string{"e1", "assistant"}, [2]string{"e2", "assistant"}, [2]string{"e2", "assistant"}, [2]string{"e3", "assistant"})
-	add("https://you.io/said", [2]string{"e4", "user"})
-	opened := add("https://pi.io/opened", [2]string{"e5", "assistant"})
-	add("https://pi.io/pinned", [2]string{"e6", "assistant"})
-	add("https://pi.io/newest", [2]string{"e7", "toolResult"})
-
-	if ok, err := s.PinLink(id, "https://pi.io/opened", 500); err != nil || !ok {
-		t.Fatalf("pin: %v %v", ok, err)
-	}
-	if ok, err := s.PinLink(id, "https://pi.io/pinned", 600); err != nil || !ok {
-		t.Fatalf("pin: %v %v", ok, err)
-	}
-	if ok, err := s.PinLink(id, "https://not.linked/x", 500); err != nil || ok {
-		t.Fatalf("pin of a URL the job does not have: %v %v", ok, err)
-	}
-	if ok, err := s.PinLink(other, "https://pi.io/opened", 500); err != nil || ok {
-		t.Fatalf("pin under another job: %v %v", ok, err)
-	}
-
-	read := func(ls []*Link) string {
-		var out []string
-		for _, l := range ls {
-			out = append(out, fmt.Sprintf("%s %d yours=%v pinned=%d", l.URL, l.Mentions, l.Yours, l.PinnedAt))
-		}
-		return strings.Join(out, "\n")
-	}
-	want := strings.Join([]string{
-		"https://pi.io/pinned 1 yours=false pinned=600",
-		"https://pi.io/opened 1 yours=false pinned=500",
-		"https://pi.io/newest 1 yours=false pinned=0",
-		"https://you.io/said 1 yours=true pinned=0",
-		"https://pi.io/thrice 3 yours=false pinned=0",
-		"https://pi.io/oldest 1 yours=false pinned=0",
-	}, "\n")
-	ls, _ := s.ListLinks(id)
-	if got := read(ls); got != want {
-		t.Fatalf("order:\n%s\nwant:\n%s", got, want)
-	}
-	all, _ := s.ListAllLinks()
-	if got := read(all[id]); got != want {
-		t.Fatalf("board order:\n%s\nwant:\n%s", got, want)
-	}
-	if l, err := s.GetLink(id, opened.ID); err != nil || l.PinnedAt != 500 || l.Mentions != 1 {
-		t.Fatalf("get: %+v %v", l, err)
-	}
-	if _, err := s.PinLink(id, "https://pi.io/opened", 700); err != nil {
-		t.Fatal(err)
-	}
-	if ls, _ := s.ListLinks(id); ls[0].URL != "https://pi.io/opened" || ls[1].URL != "https://pi.io/pinned" {
-		t.Fatalf("a link pinned again goes back on top:\n%s", read(ls))
-	}
-
-	if err := s.UnpinLink(id, opened.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.UnpinLink(other, opened.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("unpin under another job: %v", err)
-	}
-	ls, _ = s.ListLinks(id)
-	if ls[0].URL != "https://pi.io/pinned" || ls[1].URL != "https://pi.io/newest" || ls[2].URL != "https://pi.io/opened" || ls[2].PinnedAt != 0 {
-		t.Fatalf("after unpin:\n%s", read(ls))
-	}
-
-	if err := s.RemoveLink(id, opened.ID); err != nil {
-		t.Fatal(err)
-	}
-	again := add("https://pi.io/opened")
-	if l, _ := s.GetLink(id, again.ID); l.Mentions != 0 || l.PinnedAt != 0 {
-		t.Fatalf("a removed link comes back without its mentions or pin: %+v", l)
-	}
-}
-
-// TestMigrateV3 upgrades a v2 database by hand: the label column goes, the
-// links stay, the scan offsets are forgotten and other kv rows are kept.
-func TestCopyLinks(t *testing.T) {
-	s := open(t)
-	from, _ := s.CreateJob(&Job{Slug: "from"})
-	to, _ := s.CreateJob(&Job{Slug: "to"})
-	pr, _, _ := s.AddLink(from, "github_pr", "https://github.com/o/r/pull/7")
-	if err := s.SetLinkStatus(pr.ID, "merged", 100); err != nil {
-		t.Fatal(err)
-	}
-	for _, m := range [][2]string{{"u1", "user"}, {"a1", "assistant"}} {
-		if err := s.AddMention(pr.ID, m[0], m[1]); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := s.PinLink(from, pr.URL, 300); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := s.AddLink(from, "url", "https://example.com/doc"); err != nil {
-		t.Fatal(err)
-	}
-	// the copy already has one of them: that one is left alone, not doubled
-	if _, _, err := s.AddLink(to, "url", "https://example.com/doc"); err != nil {
-		t.Fatal(err)
-	}
-	n, err := s.CopyLinks(from, to)
-	if err != nil || n != 1 {
-		t.Fatalf("copy: %d %v", n, err)
-	}
-	ls, _ := s.ListLinks(to)
-	if len(ls) != 2 {
-		t.Fatalf("copied links: %d", len(ls))
-	}
-	byURL := map[string]*Link{}
-	for _, l := range ls {
-		byURL[l.URL] = l
-	}
-	got := byURL["https://github.com/o/r/pull/7"]
-	if got == nil || got.Kind != "github_pr" || got.Status != "merged" || got.StatusAt != 100 || got.CreatedAt != pr.CreatedAt || got.JobID != to ||
-		got.Mentions != 2 || !got.Yours || got.PinnedAt != 300 {
-		t.Fatalf("copied PR link: %+v", got)
-	}
-	if ls, _ := s.ListLinks(from); ls[0].Mentions != 2 {
-		t.Fatalf("the original keeps its mentions: %+v", ls[0])
-	}
-	if n, err := s.CopyLinks(from, to); err != nil || n != 0 {
-		t.Fatalf("second copy: %d %v", n, err)
-	}
-	// the original keeps its own rows
-	if ls, _ := s.ListLinks(from); len(ls) != 2 {
-		t.Fatalf("original links: %d", len(ls))
-	}
-	if n, err := s.CopyLinks(to+99, to); err != nil || n != 0 {
-		t.Fatalf("copy from nothing: %d %v", n, err)
-	}
-}
-
-func TestMoveLink(t *testing.T) {
-	s := open(t)
-	id, _ := s.CreateJob(&Job{Slug: "move"})
-	other, _ := s.CreateJob(&Job{Slug: "other"})
-	pr, _, _ := s.AddLink(id, "github_pr", "https://github.com/o/r/pull/7")
-	frag, _, _ := s.AddLink(id, "github_pr", "https://github.com/o/r/pull/7#discussion_r1")
-	files, _, _ := s.AddLink(id, "github", "https://github.com/o/r/pull/8/files")
-	for _, m := range []struct {
-		link        int64
-		entry, role string
-	}{{pr.ID, "a1", "assistant"}, {frag.ID, "a1", "assistant"}, {frag.ID, "u1", "user"}} {
-		if err := s.AddMention(m.link, m.entry, m.role); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := s.SetLinkStatus(pr.ID, "open", 100); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.PinLink(id, frag.URL, 300); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.db.Exec(`UPDATE links SET created_at = 10 WHERE id = ?`, frag.ID); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := s.MoveLink(id, files.ID, "https://github.com/o/r/pull/8", "github_pr"); err != nil {
-		t.Fatal(err)
-	}
-	if l, err := s.GetLink(id, files.ID); err != nil || l.URL != "https://github.com/o/r/pull/8" || l.Kind != "github_pr" {
-		t.Fatalf("moved to a URL the job has no link at: %+v %v", l, err)
-	}
-	if err := s.MoveLink(id, frag.ID, pr.URL, "github_pr"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.GetLink(id, frag.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("moved onto a link the job has: the moved one must go: %v", err)
-	}
-	if l, _ := s.GetLink(id, pr.ID); l.Mentions != 2 || !l.Yours || l.PinnedAt != 300 || l.CreatedAt != 10 || l.Status != "open" || l.StatusAt != 100 {
-		t.Fatalf("the link moved onto keeps every mention, the earlier arrival and the later pin: %+v", l)
-	}
-	if ls, _ := s.ListLinks(id); len(ls) != 2 {
-		t.Fatalf("links after the moves: %d", len(ls))
-	}
-	if err := s.MoveLink(other, pr.ID, "https://example.com", "url"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("move under another job: %v", err)
-	}
-}
-
-func TestLinkSeenAt(t *testing.T) {
-	s := open(t)
-	id, _ := s.CreateJob(&Job{Slug: "seen"})
-	l, _, _ := s.AddLink(id, "url", "https://e.com/x")
-	for _, at := range []int64{500, 900, 0} {
-		if err := s.LinkSeenAt(l.ID, at); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got, _ := s.GetLink(id, l.ID); got.CreatedAt != 500 {
-		t.Fatalf("a link arrives with its earliest sighting: %d", got.CreatedAt)
-	}
-}
-
 func TestMigrateV3(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "v2.db")
 	db, err := sql.Open("sqlite", "file:"+path)
@@ -430,9 +170,11 @@ func TestMigrateV3(t *testing.T) {
 	if hasLabel != 0 {
 		t.Fatal("label column survived")
 	}
-	ls, _ := s.ListLinks(4)
-	if len(ls) != 1 || ls[0].URL != "https://e.com/x" || ls[0].Kind != "url" {
-		t.Fatalf("links after migration: %+v", ls)
+	var n int
+	var url, kind string
+	s.db.QueryRow(`SELECT COUNT(*), MAX(url), MAX(kind) FROM links WHERE job_id = 4`).Scan(&n, &url, &kind)
+	if n != 1 || url != "https://e.com/x" || kind != "url" {
+		t.Fatalf("links after migration: %d %s %s", n, url, kind)
 	}
 	for _, k := range []string{"scan:4", "scan-pending:4"} {
 		if _, err := s.GetKV(k); !errors.Is(err, ErrNotFound) {
@@ -611,9 +353,11 @@ func TestMigrateV6(t *testing.T) {
 	if version != len(migrations) {
 		t.Fatalf("user_version %d", version)
 	}
-	ls, _ := s.ListLinks(3)
-	if len(ls) != 1 || ls[0].URL != "https://e.com/kept" || ls[0].Mentions != 0 || ls[0].Yours || ls[0].PinnedAt != 0 {
-		t.Fatalf("links after migration: %+v", ls)
+	var n int
+	var url string
+	s.db.QueryRow(`SELECT COUNT(*), MAX(url) FROM links WHERE job_id = 3`).Scan(&n, &url)
+	if n != 1 || url != "https://e.com/kept" {
+		t.Fatalf("links after migration: %d %s", n, url)
 	}
 	for k, want := range map[string]string{"scan:3": "4096", "scan-pending:3": `["c1"]`, "scanner-generation": "2", "scan-mentions:3": "0"} {
 		if v, err := s.GetKV(k); err != nil || v != want {

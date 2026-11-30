@@ -123,7 +123,7 @@ export function ForkButton({ state, visible }: { state: ForkControlState; visibl
       className="btn ghost"
       id="job-fork"
       hidden={!visible || state.open}
-      title="fork this job — a copy with its conversation, notes and links, under a new name, in the same column"
+      title="fork this job — a copy with its tabs and notes, under a new name, in the same column"
       onClick={state.begin}
     >
       ⑂ fork
@@ -170,7 +170,7 @@ export function ForkRow({ state, column }: { state: ForkControlState; column: st
             "copying…"
           ) : state.preview ? (
             <>
-              → a copy of this job — conversation, notes, links, directory, model — as slug{" "}
+              → a copy of this job — its tabs, notes, directory, model — as slug{" "}
               <span className="slug">{state.preview}</span>, beside it in {column.toUpperCase()}
             </>
           ) : (

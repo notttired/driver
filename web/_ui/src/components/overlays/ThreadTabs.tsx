@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNod
 import { closeThread, openThread, orderThreads, renameThread, restoreThread } from "../../api/client.ts";
 import { MOUSE_ACTIVATION, TOUCH_ACTIVATION } from "../../hooks/useDragReorder.ts";
 import { threadStatusToken } from "../../lib/status.ts";
+import { workLabel } from "../../lib/links.ts";
 import type { WebThread } from "../../lib/types.ts";
 
 export interface ThreadTabsProps {
@@ -34,6 +35,17 @@ export function closeThreadNow(
       void opts.onChanged?.();
     })
     .catch((e: unknown) => opts.onToast(`${t.name}: ${e instanceof Error ? e.message : String(e)}`));
+}
+
+function workTitle(t: WebThread): string {
+  const lines = [t.issue ? `\nissue ${t.issue}` : "", t.prs?.length ? `\nopen PRs ${t.prs.join(", ")}` : ""];
+  return lines.join("");
+}
+
+function WorkMark({ t }: { t: WebThread }) {
+  const prs = t.prs?.length ?? 0;
+  if (!t.issue && !prs) return null;
+  return <span className="thread-work">{[t.issue ? workLabel(t.issue) : "", prs ? `⇡${prs}` : ""].filter(Boolean).join(" ")}</span>;
 }
 
 /** "thread N" for the Nth tab, skipping names in use. */
@@ -237,7 +249,7 @@ export function ThreadTabs({ slug, threads, current, onSelect, onChanged, onToas
                       type="button"
                       className={"thread-tab" + (selected ? " selected" : "") + (t.live ? "" : " dead") + (t.attention ? " attention" : "") + (tab.dragging ? " dragging" : "")}
                       aria-selected={selected}
-                      title={`${t.name} — ${tok.text}${tok.detail ? ` ${tok.detail}` : ""}${t.attention ? ", stopped since you last looked at it" : ""}\ndouble-click to rename${threads.length > 1 ? " · drag to move · ✕ or ⌘W closes its pi (⌘⇧T brings it back)\n⌘⇧] / ⌘⇧[ next / previous tab" : ""}`}
+                      title={`${t.name} — ${tok.text}${tok.detail ? ` ${tok.detail}` : ""}${t.attention ? ", stopped since you last looked at it" : ""}${workTitle(t)}\ndouble-click to rename${threads.length > 1 ? " · drag to move · ✕ or ⌘W closes its pi (⌘⇧T brings it back)\n⌘⇧] / ⌘⇧[ next / previous tab" : ""}`}
                       onClick={() => onSelect(t.id)}
                       onDoubleClick={() => {
                         setRenaming({ id: t.id, value: t.name });
@@ -267,6 +279,7 @@ export function ThreadTabs({ slug, threads, current, onSelect, onChanged, onToas
                       ) : (
                         <span className="thread-name">{t.name}</span>
                       )}
+                      <WorkMark t={t} />
                       {threads.length > 1 ? (
                         <span
                           className="thread-close"

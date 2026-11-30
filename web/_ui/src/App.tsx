@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { addLane, deleteJob, fetchBrowserContext, openJobDir, pasteIntoJob, pinJobLink, removeLane, renameLane, retryJob, retryThread, unarchiveJob } from "./api/client.ts";
+import { addLane, deleteJob, fetchBrowserContext, openJobDir, pasteIntoJob, removeLane, renameLane, retryJob, retryThread, unarchiveJob } from "./api/client.ts";
 import { BoardView, type BoardActions } from "./components/board/BoardView.tsx";
 import { DragProvider } from "./components/board/DragProvider.tsx";
 import { GhostJobCard } from "./components/board/JobCard.tsx";
@@ -48,9 +48,6 @@ export function App() {
       // nothing on the board changes, so this bypasses mutate (no refetch)
       onOpenDir: (slug) => {
         openJobDir(slug).catch((e: unknown) => showToast(`${slug}: ${e instanceof Error ? e.message : String(e)}`));
-      },
-      onOpenLink: (slug, url) => {
-        void mutate(() => pinJobLink(slug, url));
       },
       onRetry: async (targets) => {
         await Promise.all(

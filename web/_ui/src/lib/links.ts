@@ -1,36 +1,10 @@
-import type { LinkKind, WebLink } from "./types.ts";
+const NUMBER_RE = /\/(?:pull|issues)\/(\d+)(?:[/?#]|$)/;
 
-const PR_NUMBER_RE = /\/pull\/(\d+)(?:[/?#]|$)/;
-
-/** `#N` for a GitHub PR URL, null for anything else. */
+/** `#N` for a pull request or a GitHub issue, null for anything else. */
 export function prNumber(url: string): string | null {
-  const m = PR_NUMBER_RE.exec(url);
+  const m = NUMBER_RE.exec(url);
   return m ? `#${m[1]}` : null;
 }
-
-/** The chip class carrying a PR's state — colour is the whole distinction. */
-export function prStatusClass(status: WebLink["status"]): string {
-  switch (status) {
-    case "open":
-      return "pr-open";
-    case "draft":
-      return "pr-draft";
-    case "merged":
-      return "pr-merged";
-    case "closed":
-      return "pr-closed";
-    default:
-      return "pr-unknown";
-  }
-}
-
-export const KIND_GLYPH: Readonly<Record<LinkKind, string>> = {
-  github_pr: "",
-  github: "⑂",
-  slack: "#",
-  linear: "◆",
-  url: "↗",
-};
 
 export function linkHost(url: string): string {
   try {
@@ -40,12 +14,9 @@ export function linkHost(url: string): string {
   }
 }
 
-/** What a link reads as: a PR's `#N`, anything else its host. Links carry no labels. */
-export function linkLabel(link: Pick<WebLink, "kind" | "url">): string {
-  if (link.kind === "github_pr") {
-    return prNumber(link.url) ?? "PR";
-  }
-  return linkHost(link.url);
+/** What a tab's issue or PR reads as: its `#N` when it has one, else its host. */
+export function workLabel(url: string): string {
+  return prNumber(url) ?? linkHost(url);
 }
 
 const URL_RE = /https?:\/\/[^\s<>"'`]+/gi;

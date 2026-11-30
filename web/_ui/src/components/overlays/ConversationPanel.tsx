@@ -23,7 +23,6 @@ export interface ConversationPanelProps {
   head?: ReactNode;
   /** another panel has the sidebar: stay mounted, out of sight */
   hidden?: boolean;
-  onOpenLink?: (url: string) => void;
 }
 
 /**
@@ -36,7 +35,7 @@ export interface ConversationPanelProps {
  * a click. Polled while the overlay is open; the list keeps to its end until
  * you scroll up.
  */
-export function ConversationPanel({ slug, thread = 0, opened, pi, head, hidden, onOpenLink }: ConversationPanelProps) {
+export function ConversationPanel({ slug, thread = 0, opened, pi, head, hidden }: ConversationPanelProps) {
   const last = useRef<WebConversation | null>(null);
   const { data, error } = usePoll<WebConversation>(
     async (signal) => {
@@ -86,10 +85,6 @@ export function ConversationPanel({ slug, thread = 0, opened, pi, head, hidden, 
           onScroll={(e) => {
             const el = e.currentTarget;
             pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-          }}
-          onClick={(e) => {
-            const href = (e.target as Element).closest("a[href]")?.getAttribute("href");
-            if (href) onOpenLink?.(href);
           }}
         >
           {messages.map((m, i) => (
@@ -212,7 +207,7 @@ const MD_COMPONENTS: Components = {
 };
 
 /** Your text with its URLs as anchors: click or ⌘-click opens the page in
- *  the browser (Driver.app routes it there), as in the links panel. */
+ *  the browser (Driver.app routes it there). */
 function linkify(text: string) {
   return splitUrls(text).map((p, i) =>
     p.url ? (

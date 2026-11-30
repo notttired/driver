@@ -6,7 +6,7 @@ import { statusToken } from "../../lib/status.ts";
 import type { WebJob } from "../../lib/types.ts";
 import type { BoardActions } from "./BoardView.tsx";
 import { useCardSubmitting, useSortableCard, type SortableCard } from "./DragProvider.tsx";
-import { LinkChips } from "./chips/LinkChips.tsx";
+import { WorkChips, workOf } from "./chips/WorkChips.tsx";
 
 export interface JobCardProps {
   job: WebJob;
@@ -23,7 +23,6 @@ export function JobCard({ job, actions }: JobCardProps) {
       job={job}
       drag={drag}
       submitting={submitting}
-      onOpenLink={(url) => actions.onOpenLink(job.slug, url)}
       onOpen={(e) => {
         // a click that ends a text selection is not a click on the card
         if (window.getSelection()?.toString()) return;
@@ -52,10 +51,9 @@ interface JobCardViewProps {
   drag?: SortableCard;
   ghost?: boolean;
   onOpen?: (e: MouseEvent<HTMLDivElement>) => void;
-  onOpenLink?: (url: string) => void;
 }
 
-function JobCardView({ job, submitting, drag, ghost, onOpen, onOpenLink }: JobCardViewProps) {
+function JobCardView({ job, submitting, drag, ghost, onOpen }: JobCardViewProps) {
   const col = columnFor(job.state);
   const jc = jobColorVar(job);
   const base = dirBase(job.dir);
@@ -116,7 +114,7 @@ function JobCardView({ job, submitting, drag, ghost, onOpen, onOpenLink }: JobCa
       {submitting ? (
         <div className="submitting-line">starting session… (request in flight)</div>
       ) : null}
-      <LinkChips links={job.links} onOpen={onOpenLink} />
+      <WorkChips work={workOf(job.threads)} />
     </div>
   );
 }

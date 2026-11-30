@@ -495,7 +495,7 @@ func (s *Service) Rename(j *store.Job, to, name string) (string, error) {
 
 // SetColor sets or clears ("") the card colour.
 // Fork copies j as a new job — slug to, name name, the same dir, model,
-// colour, spec, notes and links, and a copy of every open tab, names and
+// colour, spec and notes, and a copy of every open tab, names and
 // order kept — and places it in j's column right after it. A not-started
 // draft's fork is a draft; a done job's fork is done, with copies of the tabs
 // DONE recorded for its own reactivate; an open job's fork (ready, working or
@@ -551,12 +551,6 @@ func (s *Service) Fork(j *store.Job, to, name string) (*store.Job, error) {
 		}
 		return nil, err
 	}
-	if _, err := s.Store.CopyLinks(j.ID, fork.ID); err != nil {
-		return undo(err)
-	}
-	// the copied conversations' links came along above (as the original
-	// has them now, removals included): each tab's scanner starts at the end
-	// of its copy rather than reading it again
 	if err := s.copyTabs(j, fork, tabs, piBin); err != nil {
 		return undo(err)
 	}
@@ -673,76 +667,6 @@ func (s *Service) AppendNotes(j *store.Job, text string) error {
 func (s *Service) LookupJobDir(dir string) (*store.Job, error) {
 	j, _, err := s.LookupThreadDir(dir)
 	return j, err
-}
-
-// AddLink attaches a URL with its detected kind, pinned; a duplicate is a
-// refusal.
-func (s *Service) AddLink(j *store.Job, rawURL string) (*store.Link, error) {
-	rawURL = LinkURL(rawURL)
-	if !ValidLinkURL(rawURL) {
-		return nil, Refuse("bad URL (must be http or https)")
-	}
-	l, created, err := s.Store.AddLink(j.ID, LinkKind(rawURL), rawURL)
-	if err != nil {
-		return nil, err
-	}
-	if !created {
-		return nil, Refuse("that URL is already linked")
-	}
-	if err := s.Store.AddMention(l.ID, "", "user"); err != nil {
-		return nil, err
-	}
-	if _, err := s.Store.PinLink(j.ID, rawURL, time.Now().Unix()); err != nil {
-		return nil, err
-	}
-	return s.Store.GetLink(j.ID, l.ID)
-}
-
-// AttachPR idempotently adds a github_pr link; attached is false when the
-// URL was already there.
-func (s *Service) AttachPR(j *store.Job, rawURL string) (attached bool, err error) {
-	rawURL = LinkURL(rawURL)
-	if LinkKind(rawURL) != "github_pr" {
-		return false, Refuse("not a GitHub pull request URL")
-	}
-	l, created, err := s.Store.AddLink(j.ID, "github_pr", rawURL)
-	if err != nil {
-		return false, err
-	}
-	if created {
-		if _, err := s.Store.PinLink(j.ID, rawURL, time.Now().Unix()); err != nil {
-			return false, err
-		}
-	}
-	return created, s.Store.AddMention(l.ID, "", "user")
-}
-
-// RemoveLink deletes one of the job's links.
-func (s *Service) RemoveLink(j *store.Job, id int64) error { return s.Store.RemoveLink(j.ID, id) }
-
-func (s *Service) PinLink(j *store.Job, rawURL string) (bool, error) {
-	return s.Store.PinLink(j.ID, LinkURL(rawURL), time.Now().Unix())
-}
-
-func (s *Service) UnpinLink(j *store.Job, id int64) error { return s.Store.UnpinLink(j.ID, id) }
-
-func (s *Service) FoldDuplicateLinks() (int, error) {
-	all, err := s.Store.ListAllLinks()
-	if err != nil {
-		return 0, err
-	}
-	n := 0
-	for jobID, ls := range all {
-		for _, l := range ls {
-			if u := LinkURL(l.URL); u != l.URL {
-				if err := s.Store.MoveLink(jobID, l.ID, u, LinkKind(u)); err != nil {
-					return n, err
-				}
-				n++
-			}
-		}
-	}
-	return n, nil
 }
 
 // Reorder saves a column's full intended order; slugs the board no longer

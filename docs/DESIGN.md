@@ -24,11 +24,11 @@ usage, accounts, self-update) is left out on purpose.
   names a working directory (`dir`), nothing more. Jobs may be multi-repo or
   repo-less.
 - Card detail = the live tmux pane (xterm.js attached over a websocket) plus
-  **notes**, a **conversation record** and **links**. The record (2026-10-28)
+  **notes** and a **conversation record**. The record (2026-10-28)
   is read-only: your messages and pi's final answer to each, read from the
   session file — the narration between tool calls, the tool calls and their
   output stay in the pane. No composer, no question buttons: you type in the
-  pane. Cards show status and age only (plus link chips).
+  pane. Cards show status and age only (plus their tabs' work).
 - No spec step (same day, later): creating a job opens pi at once and the card
   opens on its pane; the first message is typed to pi itself. A job whose pi is
   up but has not been briefed stays in DRAFT (stored `ready`) and moves to
@@ -43,7 +43,7 @@ usage, accounts, self-update) is left out on purpose.
   while the operator has unsaved typing, theirs wins and the autosave
   overwrites whatever pi wrote in those few hundred milliseconds. Until
   2026-11-13 notes never entered pi's context.
-- Links: URLs with a detected kind (GitHub PR, GitHub, Slack, Linear, other)
+- Links (until 2026-11-30, replaced by "Links are a tab's work" below): URLs with a detected kind (GitHub PR, GitHub, Slack, Linear, other)
   and no labels — a chip reads as the PR number or the host. GitHub PR links
   show open/draft/merged/closed, polled with `gh`. Attached by hand (typed, or
   picked from the browser's tabs) or by the daemon: every URL in the
@@ -52,7 +52,7 @@ usage, accounts, self-update) is left out on purpose.
   hands back is what the job is about, so it belongs on the card. Chips, the
   URLs in the links panel and the URLs in the pane open in the browser (click
   or ⌘-click; the pane wants ⌘, as any terminal does).
-- Link order (2026-11-06): the pinned links first, the last pinned on top,
+- Link order (2026-11-06, gone 2026-11-30): the pinned links first, the last pinned on top,
   then the rest, newest first (by when the link first arrived). A link is
   pinned when you open it (anywhere — chip, links panel, record, pane), press
   its 📌 in the links panel or add it by hand, and stays pinned until you
@@ -64,7 +64,7 @@ usage, accounts, self-update) is left out on purpose.
   pi's, or the result of the `gh pr create` that printed it); a link added by
   hand counts one. The panel's list shows five rows and scrolls for the rest;
   the card shows the same first five as chips and "+N" for the rest.
-- One link per page (2026-11-06): a link is stored under its page's URL — no
+- One link per page (2026-11-06; kept for a tab's work, `LinkURL`): a link is stored under its page's URL — no
   `#…` fragment (a `#/…` or `#!…` route stays: single-page apps route on
   it), no trailing `/`, and every page of a GitHub or Delta pull request
   (`/files`, `/changes`, `/commits/<sha>`, …) as the pull request itself. The
@@ -100,7 +100,7 @@ usage, accounts, self-update) is left out on purpose.
   to what the words are found in. A word counts where it is found (lib/
   palette.ts): the title or slug most (a prefix more, the whole more still),
   then thread names, the directory, the column or lane name, the status
-  words, the model, a link, the tool pi is in; a title the word only
+  words, the model, a tab's issue or PRs, the tool pi is in; a title the word only
   abbreviates (its initials, or letters in order within one word) counts
   least, and letters scattered across words do not count. Every word must
   land somewhere; rows carry the reason when it was not the title (the
@@ -150,8 +150,7 @@ usage, accounts, self-update) is left out on purpose.
   traffic light still does. ✕ closes a thread's pi; the row and its conversation stay
   (what it said is still part of the job: the tab goes, the record remains
   readable). DONE closes every thread, CANCEL drops them. The daemon
-  follows each tab's session file, scans it for links (scan key `<job
-  id>/t<thread id>`) and brings it back at start. v10 adds `threads`.
+  follows each tab's session file and brings it back at start. v10 adds `threads`.
 - Threads: shared context (2026-11-17). The threads hear each other, at the
   operator's pace. Every message the operator sends a thread arrives with
   what the other threads said since that thread last heard from them — the
@@ -219,6 +218,18 @@ usage, accounts, self-update) is left out on purpose.
   asking and its source (`self`), so the rules open with "You are thread
   X, opened from thread Y" and add the ownership rule. A job fork's tabs
   get no note: they carry on as the tabs they copy.
+- Links are a tab's work (2026-11-30). The links panel gathered every URL
+  in the conversation, plus what was added by hand or picked from the
+  browser's tabs, pinned and polled with `gh`: a long list, mostly noise,
+  and five chips on the card that rarely said what the job was doing. Now
+  the job's links are its tabs' work ("A tab's work" below): each tab's
+  issue and open PRs, set by its pi, plain links with no status (any host
+  works, and nothing polls). The card shows the issues and PRs of its open
+  tabs, each once, in tab order; the overlay's head shows the tab in
+  view's; each tab a small mark (`#N ⇡2`). Gone: the scanner, PR polling,
+  `/api/job/links`, `/api/pr-attach`, `/api/tabs` and the browser-tab
+  picker, the links panel, pinning. The `links` and `link_mentions`
+  tables stay in the database, no longer read.
 - A tab's work and the skills Driver ships (2026-11-30). Planning issues is
   a skill, loaded when asked; keeping an issue current has to hold on
   every turn a tab works it, so it is Driver's own rule. Each tab carries
@@ -398,11 +409,11 @@ usage, accounts, self-update) is left out on purpose.
 
 ```
 cmd/driver/           main.go — `driver serve [-p 7781]`, `driver version`
-internal/store/       SQLite (modernc.org/sqlite, pure Go): schema, jobs, order, links, kv
+internal/store/       SQLite (modernc.org/sqlite, pure Go): schema, jobs, threads, order, lanes, kv
 internal/jobs/        Job model, submit/stop/done/kill/reactivate/archive, state
-                      derivation, tmux + pi launch, tick loop, notifications, PR scan
-internal/pi/          pi session JSONL reader (tail from offset; the conversation record),
-                      status.json reader, `pi --list-models` parser, GitHub PR detection
+                      derivation, tmux + pi launch, tick loop, notifications
+internal/pi/          pi session JSONL reader (the conversation record), status.json reader,
+                      `pi --list-models` parser
 internal/term/        pty ⇄ websocket bridge around `tmux attach-session`
 internal/api/         HTTP handlers (see docs/API.md); the board payload
 internal/util/        env file loader, small helpers
@@ -506,25 +517,13 @@ destination, so they count as arrivals too. A lane's order is keyed
 `AppendToColumn` leaves a parked job alone unless the column is the one it is
 parked in (`ParkedColumn`), so the tick's state writes never pull it out.
 
-`links(id, job_id, kind, url, status, status_at, created_at, pinned_at)` with
-`UNIQUE(job_id, url)`; no label column — a link is its URL, in its page's
-form (`LinkURL`; "One link per page" above). `kind` ∈ `github_pr | github | slack | linear | url`,
-derived from the URL on insert (`github.com/<o>/<r>/pull/<n>` → github_pr;
-`github.com` → github; host ends `slack.com` → slack; `linear.app` → linear).
-`status` for github_pr ∈ `'' | open | draft | merged | closed`. `pinned_at`:
-when you last opened or pinned it, or added it by hand; 0 when not pinned.
-`created_at`: when the link arrived — the time of the first message that
-carries it ("Link detection"), else when it was added.
+`links(id, job_id, kind, url, status, status_at, created_at, pinned_at)` and
+`link_mentions(link_id, entry_id, role)` held the links the scanner gathered
+until 2026-11-30 ("Links are a tab's work" above); they stay in the database
+and nothing reads them. A job's links are its tabs' `issue_url` and
+`pr_urls` (a JSON array, `''` = none).
 
-`link_mentions(link_id, entry_id, role)`, keyed on `(link_id, entry_id)` and
-cascading with its link: one row per session entry that mentions the link,
-with that entry's role (`user | assistant | toolResult`); a link added by hand
-carries one `user` row with an empty entry id. Keying on the entry id makes
-counting idempotent: pi's `/fork` copies entries under their ids, and a
-reread counts nothing twice. v6 added both and a `scan-mentions:<job id>`
-backfill mark for every job already scanned ("Link detection").
-
-`kv(key, value)` for daemon bookkeeping (session scan offsets, model cache).
+`kv(key, value)` for daemon bookkeeping (tab order, the tabs DONE closed, model cache).
 
 ## Lifecycle
 
@@ -596,8 +595,7 @@ back — its pi was gone when driver started`, or `not brought back:
 leaves the open states is dropped from the set. A pi that exits while the daemon runs is left to you.
 
 **Fork** (`POST /api/job/fork {slug, to, name}`): a copy of the job under a new
-slug and name — dir, model, colour, spec, notes and links (`CopyLinks`, status
-included) — placed in the original's column right after it (the column's
+slug and name — dir, model, colour, spec and notes — placed in the original's column right after it (the column's
 shown order is written back with the fork slotted in). Every open tab (a done
 job: every tab DONE recorded) is copied, its name and place kept: its session
 file into the fork's tab dir by `pi.ForkSession`: the
@@ -605,9 +603,8 @@ header line gets a fresh UUID v7 id and timestamp and `parentSession` = the
 original's path; every other line is byte-identical, so the entry tree holds
 and pi resumes the copy where the original stood (pi's own `--fork` writes the
 same shape; its code is not readable from the Nix install, so driver writes
-the header itself). `status.json` is never copied. Each copy's link-scanner
-offset starts at the end of the copied file: its links came along from the
-original, removals included. Then by the original's stored state: `''` → a
+the header itself). `status.json` is never copied, nor a tab's issue and PRs
+(the copy's pi sets its own). Then by the original's stored state: `''` → a
 draft (nothing launched); `done` → `done` with the outcome and times copied
 and the copies closed, recorded for its reactivate; `ready`/`working`/`blocked`
 → each copy gets the start launch on its session (dir must exist, pi and tmux
@@ -683,60 +680,12 @@ the chosen message, which the operator then re-sends) and `/new` both create
 `<timestamp>_<id>.jsonl` beside it — `--session` pins only the first file — and
 `/resume` switches to any file. `status.json`'s `session` names the file pi is
 writing. Each tick, when that is another regular file in the tab's dir, the
-tab follows: its `pi_session` moves (the record, the link scanner, reactivate
-and fork all read it), the scanner forgets the tab's offset and pending PR
-calls and reads the new file from its start (attaching is idempotent, so the
-branch the new file copied costs nothing), and the daemon logs `<slug> · <tab>:
-pi moved to <file>`. A file outside the tab's dir is not followed — the tab's
+tab follows: its `pi_session` moves (the record, reactivate and fork all read
+it), and the daemon logs `<slug> · <tab>: pi moved to <file>`. A file outside the tab's dir is not followed — the tab's
 dir is `pi_session`'s directory — and is logged once; a file pi has not written yet (a
 `/new` before its first message) is picked up on a later tick. Until 2026-10-29
-a `/fork` inside pi froze the record, the scanner and reactivate on the
+a `/fork` inside pi froze the record and reactivate on the
 abandoned `session.jsonl`.
-
-## Link detection and PR status
-
-Each tick, for every tab with a `pi_session` file, the daemon reads the bytes
-appended since the offset saved in `kv` (`scan:<job id>/t<thread id>`) — from the start again
-once pi moved to another file ("State derivation") — and parses complete JSONL
-lines. Two kinds of `message` entry yield links, both attached idempotently
-on `(job_id, url)`, the URL in its page's form and the kind derived from it:
-
-- role `user` and role `assistant` — the conversation: every `http(s)://` URL
-  in their `text` blocks (string content too; `thinking` and tool-call
-  arguments are left out), trailing sentence punctuation and unbalanced
-  closing brackets stripped, so `(https://x/a).` is `https://x/a` while a
-  wiki-style `…/Foo_(bar)` keeps its parenthesis. Tool output is not scanned
-  (a `curl` of a page would otherwise litter the card) — except:
-- role `assistant` with a `toolCall` block `name == "bash"` whose
-  `arguments.command` contains `gh pr create` is remembered; when the matching
-  `toolResult` (`toolCallId`) arrives, every
-  `https://github.com/<owner>/<repo>/pull/<n>` in its text is a `github_pr` link.
-
-Every link the scanner sees is also a mention of it (`link_mentions`, the
-entry's id and role), the first sighting included. A job that was scanned
-before v6 carries a `scan-mentions:<job id>` mark: its session is read once
-more from that mark up to the scan offset, counting mentions of the links it
-still has and attaching nothing — the links you removed stay removed — then
-the mark goes.
-
-A link arrives with the message that first carries it (the entry's
-`timestamp`), however late the scanner reads that message: a session read
-again from its start — after pi moved to another file, as a fork's pi does
-when it starts, or after a generation bump — leaves each link at the time it
-was said. Until 2026-11-06 a link arrived when the scanner first read it,
-so a fork's links that had been removed from the original came back as the
-newest; v7 sets the `scan-mentions` mark on every scanned job once more, and
-that reading moves the links already stored back to the time they were said.
-
-`kv.scanner-generation` names what the scanner looks for (`2`); a daemon that
-finds an older value, or none, forgets every `scan:*` offset once and reads each
-session again from the start, so widening the scanner never misses what is
-already on disk (v3's migration did the same by hand, before the key existed).
-
-Links of kind github_pr whose
-`status_at` is older than 60s are refreshed, at most 3 per tick, with
-`gh pr view <url> --json state,isDraft` → `open|draft|merged|closed`; a failing
-`gh` leaves the status untouched.
 
 ## Conversation record
 
@@ -764,15 +713,14 @@ non-message entry are skipped. pi's rows render as markdown (react-markdown
 with GitHub flavour: tables, task lists, strikethrough, bare URLs linked; a
 single newline is a line break, as in the pane; raw HTML shows as text, never
 as markup; only http(s) targets become links, opening in the browser like every
-link on the board). Your rows stay as typed, their URLs anchors as in the links
-panel. Each row is a card clamped to six lines (`--convo-clamp`) while its
+link on the board). Your rows stay as typed, their URLs anchors. Each row is a card clamped to six lines (`--convo-clamp`) while its
 body overflows that — measured after layout and on resize, so a short card is
 just a card — with a fade and a "more" mark; a click anywhere on it but a link
 or a selection opens it whole (scrolled to its top) and closes it again. The
 record has the sidebar's top to itself: CONVERSATION and NOTES are two tabs
 in its head over one space (the conversation by default), both panels staying
 mounted — the notes keep unsaved typing and the record its scroll — with the
-one not shown hidden; the links keep their place beneath.
+one not shown hidden.
 
 ## Terminal
 
@@ -822,12 +770,12 @@ until it is opened, and so does a card while one of its tabs rings. Cross-column
 | a lane → the column the card's state names | `/api/job/lane {lane: 0}`; only that column lights up |
 | anything else | no-op |
 
-Card click → the job overlay: head (name + rename, with `as <slug>` beside a name that differs from the slug, dir, colour swatch, actions:
+Card click → the job overlay: head (name + rename, with `as <slug>` beside a name that differs from the slug, the tab in view's issue and open PRs, dir, colour swatch, actions:
 retry / start / stop / done / cancel / reactivate / archive by state), body = the pane
 for every opened job (pi at its prompt, working, blocked, done) or the launch
 form for a not-started one (dir with directory autocomplete, model datalist,
 START), sidebar = the conversation record with the notes (autosaved) a tab
-away, links (list, add, remove, PR status) beneath.
+away.
 The NEW JOB dialog takes a name, dir and model and starts the job itself
 (`/api/job/create`, then `/api/queue`), so the overlay it opens is already on
 the pane. Escape closes; ⌘K opens the palette from anywhere, over whatever
