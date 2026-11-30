@@ -6,6 +6,16 @@ Each entry names its commit; the schema version it moved `driver.db` to is
 given where there was one. [docs/DESIGN.md](docs/DESIGN.md) has the reasoning
 behind each, [docs/API.md](docs/API.md) the wire contract.
 
+## 2026-11-30
+
+- **A new thread gets the context, not the job** (`6a4b03c`, schema v15). A
+  thread opened from another took the copied conversation for its own past:
+  it claimed the other thread's PRs, committed in its worktree and steered its
+  subagents. The copy now ends with a note that everything above is the other
+  thread's and its work stays its own, and every thread is told who it is and
+  where it was opened from. Asked to change another thread's work, a thread
+  does it from a worktree of its own and says whose it is.
+
 ## 2026-11-29
 
 - **Every pi is a tab, the first included** (`fa47f07`, schema v14). The job
