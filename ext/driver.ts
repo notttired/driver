@@ -368,9 +368,12 @@ export default function (pi: ExtensionAPI) {
     write(ctx);
   });
 
-  // Fires for quit AND for reload / new / resume / fork; the session_start
-  // that follows the latter rewrites idle within milliseconds.
-  pi.on("session_shutdown", (_e, ctx) => {
+  // Fires for quit AND for reload / new / resume / fork. Only a quit is an
+  // exit: the others replace the session, and the session_start that follows
+  // writes its state — an "exited" in between reads as a pi that died.
+  pi.on("session_shutdown", (e, ctx) => {
+    const reason = (e as { reason?: string }).reason;
+    if (reason && reason !== "quit") return;
     state = "exited";
     write(ctx);
   });

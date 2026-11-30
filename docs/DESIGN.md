@@ -655,7 +655,9 @@ written without a rev bump so it neither ages the card nor trips the tick).
 session branch holds no user message yet — a fresh job at its prompt — else idle),
 `agent_start` (working), `tool_execution_start/end` (tool name), `ui_prompt_start`
 (dialog) / `ui_prompt_end`, `agent_settled` (idle when `ctx.isIdle()`, aborted when
-`e.aborted`), `session_shutdown` (exited). With `DRIVER_SERVE` set it also
+`e.aborted`), `session_shutdown` with reason quit (exited; a reload, new,
+resume or fork replaces the session and writes nothing, so it never reads as
+a pi that died). With `DRIVER_SERVE` set it also
 registers `driver_notes` (`action` read | append | replace, `text`), which
 calls `/api/job/notes` with `job_dir` (docs/API.md), `driver_work` (`action`
 show | issue | add_pr | remove_pr, `url`), which posts `/api/job/threads/work`

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -321,5 +321,25 @@ describe("threads: shared context", () => {
     reply = () => ({ status: 409, body: { error: "a thread needs a name" } });
     await assert.rejects(tool.execute("c2", { action: "rename", name: " " }), { message: "a thread needs a name" });
     assert.deepEqual(sessionNames, []);
+  });
+});
+
+describe("status.json", () => {
+  const jobDir = mkdtempSync(join(tmpdir(), "driver-status-"));
+  const ctx = { sessionManager: { getBranch: () => [], getSessionFile: () => join(jobDir, "session.jsonl") }, isIdle: () => true };
+  const state = () => (JSON.parse(readFileSync(join(jobDir, "status.json"), "utf8")) as { state: string }).state;
+
+  it("reads exited only when pi quits, not while it replaces its session", async () => {
+    const { fire } = loadAll({ DRIVER_JOB_DIR: jobDir, DRIVER_SERVE: undefined });
+    await fire("session_start", { reason: "startup" }, ctx);
+    for (const reason of ["reload", "new", "resume", "fork"]) {
+      await fire("session_shutdown", { reason }, ctx);
+      assert.equal(state(), "ready", `a ${reason} is not an exit`);
+    }
+    await fire("session_shutdown", { reason: "quit" }, ctx);
+    assert.equal(state(), "exited");
+    await fire("session_start", { reason: "startup" }, ctx);
+    await fire("session_shutdown", {}, ctx);
+    assert.equal(state(), "exited", "a pi that gives no reason is quitting");
   });
 });
