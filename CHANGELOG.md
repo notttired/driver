@@ -8,6 +8,12 @@ behind each, [docs/API.md](docs/API.md) the wire contract.
 
 ## 2026-11-30
 
+- **A tab carries its issue and open PRs; Driver ships skills** (`e86ac95`,
+  schema v16). pi records the issue a tab works on and its open PRs, and
+  keeps that issue current by itself: assigned when taken over, steps kept
+  true, PRs linked, blockers said, closed when the work merges, nothing
+  posted twice. The new `github-issues` skill plans and files issues as a
+  tracking issue with sub-issues, MVP before cleanup.
 - **A new thread gets the context, not the job** (`6a4b03c`, schema v15). A
   thread opened from another took the copied conversation for its own past:
   it claimed the other thread's PRs, committed in its worktree and steered its
