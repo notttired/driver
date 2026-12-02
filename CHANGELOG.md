@@ -6,6 +6,13 @@ Each entry names its commit; the schema version it moved `driver.db` to is
 given where there was one. [docs/DESIGN.md](docs/DESIGN.md) has the reasoning
 behind each, [docs/API.md](docs/API.md) the wire contract.
 
+## 2026-12-01
+
+- **Two pastes at once no longer swap panes** (`5da2a83`). A REVIEW or WATCH on
+  two jobs at the same moment could deliver one job's prompt to the other.
+- **A pi takes an issue over in the turn it sets it** (`85dc14e`): assigning it
+  and the rest no longer wait for your next message.
+
 ## 2026-11-30
 
 - **A reload is not an exit** (`a1d2fa7`). A `/reload`, `/new`, `/resume` or
