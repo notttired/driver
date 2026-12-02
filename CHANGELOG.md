@@ -8,6 +8,10 @@ behind each, [docs/API.md](docs/API.md) the wire contract.
 
 ## 2026-12-01
 
+- **A tab's issue is its own to keep current, whoever wrote it** (`e4d5dd7`). pi
+  ticks off steps and says where open ones stand as they change, brings the
+  whole issue up to date on any edit, and records what it finds rather than
+  asking how to; it no longer asks before editing an issue it was handed.
 - **Two pastes at once no longer swap panes** (`5da2a83`). A REVIEW or WATCH on
   two jobs at the same moment could deliver one job's prompt to the other.
 - **A pi takes an issue over in the turn it sets it** (`85dc14e`): assigning it
