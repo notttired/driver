@@ -216,11 +216,15 @@ clean them up when you like.
 or any link to one) and its open pull requests (on any host). pi sets them
 itself with its `driver_work` tool: the issue when it starts work on one, a
 PR when it opens it, and it takes them off again when the PR is merged or
-closed and when the issue is done. While a tab has an issue, pi keeps that
-issue current without being asked: it assigns it to you when it takes it
-over, keeps its steps true, links its PRs, says when it is blocked and
-closes it when the work has merged — never posting the same thing twice —
-and asks you first before touching an issue someone else wrote or owns. A
+closed and when the issue is done. While a tab has an issue, that issue is
+the tab's to keep current, whoever wrote it, and pi does so without being
+asked: it assigns it to you when it takes it over, ticks off steps and says
+where each open one stands whenever that changes, brings the whole issue up
+to date whenever it edits it, records what it finds even when that differs
+from what you told it (and says so), links its PRs, says when it is blocked
+and closes it when the work has merged — never posting the same thing twice.
+It asks you first only before taking an issue assigned to someone else,
+touching an issue that is not the tab's, or bringing in other people. A
 tab's issue and PRs are the job's links: Driver no longer gathers every URL
 from the conversation.
 

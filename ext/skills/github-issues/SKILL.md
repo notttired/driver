@@ -173,13 +173,15 @@ Part of #<tracking number>. Phase: MVP. Depends on #<n>.
 
 ### Steps
 
-1. <a concrete action: which file, command, flag or system, and what to do>
-2. <…>
+- [ ] <a concrete action: which file, command, flag or system, and what to do>
+- [ ] <…>
 
 ### Done when
 
 - <a check someone can run or see: a test passes, a page shows X, a query returns Y>
 ```
 
-Leave out `Depends on` when there is nothing. No Summary or Reference here
-unless the sub-issue has a source of its own the tracking issue lacks.
+Steps are checkboxes, in the order they are done, so whoever works the
+issue ticks them off as they finish. Leave out `Depends on` when there is
+nothing. No Summary or Reference here unless the sub-issue has a source of
+its own the tracking issue lacks.

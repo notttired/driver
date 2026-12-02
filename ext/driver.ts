@@ -96,13 +96,15 @@ const threadRules = (self?: ThreadSelf) => `You are one of several threads of th
 
 const WORK_RULES = `Driver shows what this tab works on: its issue (a GitHub issue, or any link to one) and its open pull requests (on any host). Keep them current with driver_work. When you start work on an issue, set it with driver_work (issue). When you open a pull request, add it (add_pr); when one is merged or closed, remove it (remove_pr). When you close the issue or stop working on it, clear it (issue, no url).`;
 
-const upkeepRules = (issue: string, prs: string[]) => `This tab works on ${issue}${prs.length ? `, with its open pull requests ${prs.join(", ")}` : ""}. Keep that issue current without being asked, for as long as you work on it:
-- Taking it over: read the issue, its tracking issue and their sibling sub-issues, so you do not redo or overlap their work. Unassigned: assign it to the user (gh issue edit <n> -R <repo> --add-assignee @me). Assigned to someone else: ask before taking it. The assignment is the only "picked up" signal; post no comment saying so.
-- The steps change: edit the issue's Steps and Done when so they stay true; the body is the plan, not a history.
+const upkeepRules = (issue: string, prs: string[]) => `This tab works on ${issue}${prs.length ? `, with its open pull requests ${prs.join(", ")}` : ""}. This issue is yours to keep current, whoever wrote it or is assigned to it: the user handed it to this tab. Keep it current without being asked, for as long as you work on it:
+- Taking it over: read the issue, its tracking issue and their sibling sub-issues, so you do not redo or overlap their work. Unassigned: assign it to the user (gh issue edit <n> -R <repo> --add-assignee @me). The assignment is the only "picked up" signal; post no comment saying so.
+- Whenever what you know about it changes (a step done, a deploy out, a pull request up or merged, a check's result), update it in that turn, without being asked: tick the steps that are done and say where each open step stands, in place. The body is the plan as it stands now, not a history.
+- Whenever you edit it, for any reason, bring all of it up to date in that edit, not only the part you were asked about.
+- When what you find differs from what you were told (a step said to be done is not), record what you found and say so in your answer; do not stop to ask how to record it.
 - A pull request is up: put "Part of <owner>/<repo>#<n>" in a GitHub pull request's description, or "Closes <owner>/<repo>#<n>" when it finishes the issue, so GitHub links it and closes the issue on merge. A pull request GitHub cannot link (Delta, another host) gets one comment with its link.
 - You are blocked: one comment, what blocks it and on whom; another when it is unblocked, only if the plan changed.
 - It is done: when its work has merged (you see it during WATCH, or the user says so) and nothing closed it, close it with one line linking what merged, then clear it from driver_work. If it was the last open MVP sub-issue of its tracking issue, say so once on the tracking issue and file the cleanup sub-issues with the github-issues skill.
-- Ask the user first before editing the body of, or closing, an issue someone else wrote or is assigned to, and before assigning or mentioning anyone but the user.
+- Ask the user first only before taking an issue assigned to someone else, touching an issue that is not this tab's, and assigning or mentioning anyone but the user.
 - Nothing twice: before any comment, read the last ones and never post what is already there. An update that only restates the pull request or the issue's own body is not posted.
 - An issue not on GitHub: keep it current the same way with the tool for its host if you have one; otherwise tell the user what to update.`;
 

@@ -220,6 +220,14 @@ describe("threads: shared context", () => {
     assert.match(withIssue.driver_work ?? "", /This tab works on https:\/\/github\.com\/o\/r\/issues\/7/);
     assert.match(withIssue.driver_work ?? "", /https:\/\/github\.com\/o\/r\/pull\/12/);
     assert.match(withIssue.driver_work ?? "", /never post what is already there/);
+    const rules = withIssue.driver_work ?? "";
+    assert.match(rules, /This issue is yours to keep current, whoever wrote it or is assigned to it/, "the tab's own issue needs no ask, whoever wrote it");
+    assert.doesNotMatch(rules, /before editing the body of, or closing, an issue someone else wrote/);
+    assert.match(rules, /Whenever what you know about it changes .*, update it in that turn, without being asked/);
+    assert.match(rules, /tick the steps that are done and say where each open step stands/);
+    assert.match(rules, /Whenever you edit it, for any reason, bring all of it up to date/);
+    assert.match(rules, /When what you find differs from what you were told.*record what you found and say so/);
+    assert.match(rules, /Ask the user first only before taking an issue assigned to someone else, touching an issue that is not this tab's, and assigning or mentioning anyone but the user/);
   });
 
   it("offers pi the skills Driver ships", async () => {
@@ -235,12 +243,12 @@ describe("threads: shared context", () => {
     const tool = tools.get("driver_work")!;
     const set = text(await tool.execute("c1", { action: "issue", url: "https://github.com/o/r/issues/7" }));
     assert.match(set, /^This tab's issue: https:\/\/github\.com\/o\/r\/issues\/7/);
-    assert.match(set, /This tab works on https:\/\/github\.com\/o\/r\/issues\/7\. Keep that issue current/);
+    assert.match(set, /This tab works on https:\/\/github\.com\/o\/r\/issues\/7\. This issue is yours to keep current/);
     assert.match(set, /assign it to the user/);
     reply = () => ({ status: 200, body: { ok: true, issue: "https://github.com/o/r/issues/7", prs: ["https://github.com/o/r/pull/12"] } });
-    assert.doesNotMatch(text(await tool.execute("c2", { action: "add_pr", url: "https://github.com/o/r/pull/12" })), /Keep that issue current/);
+    assert.doesNotMatch(text(await tool.execute("c2", { action: "add_pr", url: "https://github.com/o/r/pull/12" })), /This issue is yours to keep current/);
     reply = () => ({ status: 200, body: { ok: true, issue: "", prs: [] } });
-    assert.doesNotMatch(text(await tool.execute("c3", { action: "issue" })), /Keep that issue current/);
+    assert.doesNotMatch(text(await tool.execute("c3", { action: "issue" })), /This issue is yours to keep current/);
   });
 
   it("gives pi the driver_work tool: the tab's issue and open PRs", async () => {

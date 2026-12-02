@@ -241,9 +241,18 @@ usage, accounts, self-update) is left out on purpose.
   upkeep rules there too, re-sent with every message so they outlive a
   compaction and a restart, and in `driver_work`'s reply when it sets an
   issue (the section reaches the tab only with the next message, so the
-  take-over would wait a turn otherwise): assign on taking it over, keep the steps true,
-  link the PRs, say when blocked, close it when the work has merged,
-  nothing posted twice, and ask before touching anyone else's issue. The
+  take-over would wait a turn otherwise). The issue is the tab's to keep
+  current whoever wrote it — an ask before editing an issue someone else
+  wrote made a pi treat the issue it was handed as not its own (Dec 1) —
+  so the rules: assign on taking it over; update it in the turn anything
+  about it changes, ticking finished steps and saying where open ones
+  stand, in place; bring all of it up to date on any edit, not only the
+  part asked about; record what is found when it differs from what the
+  operator said, and say so, rather than ask how to record it; link the
+  PRs; say when blocked; close it when the work has merged; nothing posted
+  twice; and ask first only before taking an issue assigned to someone
+  else, touching an issue that is not the tab's, or bringing in other
+  people. The
   update the extension already fetches per message carries the tab's work,
   so this costs no call. The skills ship in the binary like the extension
   (`ext/skills`, `ext.WriteSkills`) and the extension offers their folder
