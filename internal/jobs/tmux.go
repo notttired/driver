@@ -3,9 +3,11 @@ package jobs
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -161,21 +163,27 @@ func (t *Tmux) SendLine(sess, text string) error {
 // nothing sent until the Enter that follows.
 func (t *Tmux) Paste(sess, text string) error {
 	target := "=" + sess + ":"
-	if _, err := t.run("set-buffer", "-b", "driver-paste", text); err != nil {
-		return err
-	}
-	_, err := t.run("paste-buffer", "-b", "driver-paste", "-d", "-p", "-t", target, ";", "send-keys", "-t", target, "Enter")
-	return err
+	return t.paste(text, "-t", target, ";", "send-keys", "-t", target, "Enter")
 }
 
 // PasteOnly is Paste without the Enter: the text lands in the pane's
 // editor and stays there for the operator to finish.
 func (t *Tmux) PasteOnly(sess, text string) error {
-	if _, err := t.run("set-buffer", "-b", "driver-paste", text); err != nil {
+	return t.paste(text, "-t", "="+sess+":")
+}
+
+var pastes atomic.Int64
+
+func (t *Tmux) paste(text string, to ...string) error {
+	buf := fmt.Sprintf("driver-paste-%d-%d", os.Getpid(), pastes.Add(1))
+	if _, err := t.run("set-buffer", "-b", buf, text); err != nil {
 		return err
 	}
-	_, err := t.run("paste-buffer", "-b", "driver-paste", "-d", "-p", "-t", "="+sess+":")
-	return err
+	if _, err := t.run(append([]string{"paste-buffer", "-b", buf, "-d", "-p"}, to...)...); err != nil {
+		_, _ = t.run("delete-buffer", "-b", buf)
+		return err
+	}
+	return nil
 }
 
 // RenameSession renames a session and keeps its @driver-job marker current.

@@ -239,7 +239,9 @@ usage, accounts, self-update) is left out on purpose.
   `LinkURL`; a PR once). Every pi's system prompt has a `driver_work`
   section telling it to keep them current; a tab with an issue gets the
   upkeep rules there too, re-sent with every message so they outlive a
-  compaction and a restart: assign on taking it over, keep the steps true,
+  compaction and a restart, and in `driver_work`'s reply when it sets an
+  issue (the section reaches the tab only with the next message, so the
+  take-over would wait a turn otherwise): assign on taking it over, keep the steps true,
   link the PRs, say when blocked, close it when the work has merged,
   nothing posted twice, and ask before touching anyone else's issue. The
   update the extension already fetches per message carries the tab's work,
@@ -384,10 +386,12 @@ usage, accounts, self-update) is left out on purpose.
 - Paste context and the ⚙ settings (2026-11-19). ⌘⇧V in a job puts the
   browser's front tab into the pane in view — URL, title and the selected
   text, else the page's text — as one bracketed paste with nothing sent
-  (`Tmux.PasteOnly`; REVIEW's paste with the Enter left off), headed
+  (`Tmux.PasteOnly`; REVIEW's paste with the Enter left off; each paste
+  goes through a tmux buffer of its own, `driver-paste-<pid>-<n>`, since
+  one shared buffer let two pastes at once swap panes), headed
   "Context from my browser — <title>" so pi knows where it came from, cut
   at 20,000 characters. The daemon reads the tab over Apple events
-  (`FrontTabContext`, beside `ListTabs`); the text step runs JavaScript in
+  (`FrontTabContext`); the text step runs JavaScript in
   the tab, which the browser allows only with its "Allow JavaScript from
   Apple Events" switch on — off, the paste is URL and title. Our own key,
   not a Raycast script: the board must not depend on another tool being
