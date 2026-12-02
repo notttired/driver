@@ -229,6 +229,20 @@ describe("threads: shared context", () => {
     assert.ok(existsSync(join(out!.skillPaths![0]!, "github-issues", "SKILL.md")), "the github-issues skill sits in the path pi is given");
   });
 
+  it("hands pi the upkeep rules with the reply that sets an issue, so the take-over happens in that turn", async () => {
+    reply = () => ({ status: 200, body: { ok: true, issue: "https://github.com/o/r/issues/7", prs: [] } });
+    const { tools } = loadAll({ DRIVER_JOB_DIR: jobDir, DRIVER_SERVE: serve });
+    const tool = tools.get("driver_work")!;
+    const set = text(await tool.execute("c1", { action: "issue", url: "https://github.com/o/r/issues/7" }));
+    assert.match(set, /^This tab's issue: https:\/\/github\.com\/o\/r\/issues\/7/);
+    assert.match(set, /This tab works on https:\/\/github\.com\/o\/r\/issues\/7\. Keep that issue current/);
+    assert.match(set, /assign it to the user/);
+    reply = () => ({ status: 200, body: { ok: true, issue: "https://github.com/o/r/issues/7", prs: ["https://github.com/o/r/pull/12"] } });
+    assert.doesNotMatch(text(await tool.execute("c2", { action: "add_pr", url: "https://github.com/o/r/pull/12" })), /Keep that issue current/);
+    reply = () => ({ status: 200, body: { ok: true, issue: "", prs: [] } });
+    assert.doesNotMatch(text(await tool.execute("c3", { action: "issue" })), /Keep that issue current/);
+  });
+
   it("gives pi the driver_work tool: the tab's issue and open PRs", async () => {
     reply = () => ({ status: 200, body: { ok: true, issue: "https://github.com/o/r/issues/7", prs: ["https://github.com/o/r/pull/12"] } });
     const { tools } = loadAll({ DRIVER_JOB_DIR: jobDir, DRIVER_SERVE: serve });

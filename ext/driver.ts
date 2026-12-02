@@ -143,7 +143,8 @@ const registerWork = (pi: ExtensionAPI, jobDir: string, serve: string) => {
         { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ job_dir: jobDir, op: params.action, url: params.url ?? "" }) },
         signal,
       );
-      return reply(describeWork(issue, prs));
+      const taken = params.action === "issue" && issue ? `\n\n${upkeepRules(issue, prs)} Start with taking it over, now.` : "";
+      return reply(describeWork(issue, prs) + taken);
     },
   });
 };
