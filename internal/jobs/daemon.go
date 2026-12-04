@@ -25,25 +25,23 @@ type Status struct {
 	PID       int    `json:"pid"`
 	StartedAt int64  `json:"started_at"`
 	LastTick  int64  `json:"last_tick"`
-	Live      int    `json:"live"` // jobs with a live tmux session
+	Live      int    `json:"live"` // threads with a live tmux session
 	LastError string `json:"last_error,omitempty"`
 }
 
-// Daemon is the tick loop: state derivation (for every opened job: ready,
-// working, blocked) with the one-tick blocked hold, notifications, the
-// session scan (links from the conversation, PRs the agent opens) and the
-// PR status refresh.
+// Daemon is the tick loop: state derivation (for every thread with a pi, in
+// every open project: ready, working, blocked) with the one-tick blocked
+// hold, and notifications.
 type Daemon struct {
 	svc    *Service
 	status atomic.Pointer[Status]
 
-	tickN        int
-	blockedSince map[int64]int     // job id → tick the current hold began
-	elsewhere    map[string]string // scan key → a session path pi reported outside its dir, logged once
-	goneAtStart  map[string]bool   // scan key → its pi was not live on the first tick
-	tabState     map[string]string
-	tabHold      map[string]int
-	tabReason    map[string]string
+	tickN       int
+	hold        map[string]int    // thread key → tick the current hold began
+	elsewhere   map[string]string // thread key → a session path pi reported outside its dir, logged once
+	goneAtStart map[string]bool   // thread key → its pi was not live on the first tick
+	up          map[string]bool
+	reason      map[string]string
 
 	Banner    func(Notice)
 	mu        sync.Mutex
@@ -60,14 +58,13 @@ type Notice struct {
 // NewDaemon builds a Daemon over svc.
 func NewDaemon(svc *Service) *Daemon {
 	d := &Daemon{
-		svc:          svc,
-		blockedSince: map[int64]int{},
-		elsewhere:    map[string]string{},
-		goneAtStart:  map[string]bool{},
-		tabState:     map[string]string{},
-		tabHold:      map[string]int{},
-		tabReason:    map[string]string{},
-		listeners:    map[chan Notice]struct{}{},
+		svc:         svc,
+		hold:        map[string]int{},
+		elsewhere:   map[string]string{},
+		goneAtStart: map[string]bool{},
+		up:          map[string]bool{},
+		reason:      map[string]string{},
+		listeners:   map[chan Notice]struct{}{},
 	}
 	d.Banner = d.banner
 	st := Status{PID: os.Getpid(), StartedAt: time.Now().Unix()}
@@ -125,158 +122,140 @@ func (d *Daemon) tick() (live int, firstErr error) {
 			firstErr = err
 		}
 	}
-	jobs, err := d.svc.Store.ListJobs()
+	snap := d.svc.Tmux.Snapshot()
+	projects, err := d.svc.Projects()
 	if err != nil {
 		return 0, err
 	}
-	snap := d.svc.Tmux.Snapshot()
 	now := time.Now().Unix()
-	seen := map[int64]bool{}
-	seenKeys := map[string]bool{}
-	for _, j := range jobs {
-		if j.State != "ready" && j.State != "working" && j.State != "blocked" {
-			continue
-		}
-		seen[j.ID] = true
-		threads, err := d.svc.OpenThreads(j)
+	seen := map[string]bool{}
+	for _, j := range projects {
+		threads, err := d.svc.Store.ListThreads(j.ID)
 		if err != nil {
 			note(err)
+			continue
 		}
-		var all []Observation
-		var back []*store.Thread
 		for _, t := range threads {
+			if !Live(t) {
+				continue
+			}
 			key := threadKey(j, t)
-			seenKeys[key] = true
-			tlive := snap.Live(ThreadSessionName(j, t))
-			if tlive {
+			seen[key] = true
+			up := snap.Live(ThreadSessionName(j, t))
+			if up {
 				live++
 			} else if d.tickN == 1 {
 				d.goneAtStart[key] = true
 			}
-			tst := d.svc.Cfg.ReadThreadStatus(j, t)
-			if tst != nil {
-				note(d.followThreadSession(j, t, tst.Session))
+			st := d.svc.Cfg.ReadThreadStatus(j, t)
+			if st != nil {
+				note(d.followThreadSession(j, t, st.Session))
 			}
-			tobs := ObserveThread(j.State, t.StartedAt, tlive, tst, now)
-			reason, err := d.ring(key, tobs, t.AttentionAt, now, func(at int64) error {
-				return d.svc.Store.UpdateThreadFields(t.ID, map[string]any{"attention_at": at})
-			})
-			note(err)
-			if reason != "" {
-				d.Notify(Notice{Slug: j.Slug, Thread: t.ID, Title: ThreadPiName(j, t), Body: reason})
-			}
-			all = append(all, tobs)
+			note(d.settle(j, t, ObserveThread(t.State, t.StartedAt, up, st, now), now))
 			if d.goneAtStart[key] && d.tickN > 1 {
 				delete(d.goneAtStart, key)
-				if !tlive {
-					back = append(back, t)
+				if up {
+					continue
 				}
-			}
-		}
-		obs := Observe(j, all)
-		state, hold := holdBlocked(j.State, obs.State, d.blockedSince[j.ID], d.tickN)
-		if hold == 0 {
-			delete(d.blockedSince, j.ID)
-		} else {
-			d.blockedSince[j.ID] = hold
-		}
-		reason := ""
-		if obs.Pi != nil {
-			reason = obs.Pi.Reason
-		}
-		if state != j.State {
-			tr := classify(j.State, state, reason)
-			fields := map[string]any{"state": state}
-			if tr.attention > 0 {
-				fields["attention_at"] = now
-			} else if tr.attention < 0 && j.AttentionAt != 0 {
-				fields["attention_at"] = int64(0)
-			}
-			rev, err := d.svc.Store.UpdateJobFields(j.ID, j.Rev, fields)
-			if err != nil {
-				note(fmt.Errorf("%s: write state %s: %w", j.Slug, state, err))
-				continue
-			}
-			log.Printf("%s: %s → %s%s", j.Slug, j.State, state, reasonSuffix(reason))
-			if tr.enters == "working" || tr.enters == "blocked" {
-				// the live columns read in arrival order: the newcomer goes
-				// to the end (a drag that already placed it is left alone)
-				if _, err := d.svc.Store.AppendToColumn(tr.enters, j.ID); err != nil {
-					note(fmt.Errorf("%s: board order: %w", j.Slug, err))
+				if err := d.svc.RetryThread(j, t); err != nil {
+					log.Printf("%s · %s: not brought back: %v", j.Slug, t.Name, err)
+				} else {
+					log.Printf("%s · %s: brought back — its pi was gone when driver started", j.Slug, t.Name)
 				}
-			}
-			j.State, j.Rev = state, rev
-		}
-		for _, t := range back {
-			if err := d.svc.RetryThread(j, t); err != nil {
-				log.Printf("%s · %s: not brought back: %v", j.Slug, t.Name, err)
-			} else {
-				log.Printf("%s · %s: brought back — its pi was gone when driver started", j.Slug, t.Name)
 			}
 		}
 	}
-	archived, err := d.svc.ArchiveStale(jobs, now)
+	archived, err := d.svc.ArchiveStale(now)
 	note(err)
-	for _, slug := range archived {
-		log.Printf("%s: archived — done for a day", slug)
+	for _, name := range archived {
+		log.Printf("%s: archived — done for a day", name)
 	}
-	for id := range d.blockedSince {
-		if !seen[id] {
-			delete(d.blockedSince, id)
+	for _, keys := range []map[string]bool{d.goneAtStart, d.up} {
+		for key := range keys {
+			if !seen[key] {
+				delete(keys, key)
+			}
 		}
 	}
-	for key := range d.elsewhere {
-		if !seenKeys[key] {
-			delete(d.elsewhere, key)
+	for key := range d.hold {
+		if !seen[key] {
+			delete(d.hold, key)
 		}
 	}
-	for key := range d.goneAtStart {
-		if !seenKeys[key] {
-			delete(d.goneAtStart, key)
-		}
-	}
-	for key := range d.tabState {
-		if !seenKeys[key] {
-			delete(d.tabState, key)
-			delete(d.tabHold, key)
-			delete(d.tabReason, key)
+	for _, keys := range []map[string]string{d.elsewhere, d.reason} {
+		for key := range keys {
+			if !seen[key] {
+				delete(keys, key)
+			}
 		}
 	}
 	return live, firstErr
 }
 
-func (d *Daemon) ring(key string, o Observation, ringAt, now int64, set func(int64) error) (string, error) {
-	prev := d.tabState[key]
-	held, hold := holdBlocked(prev, o.State, d.tabHold[key], d.tickN)
+func (d *Daemon) settle(j *store.Job, t *store.Thread, obs Observation, now int64) error {
+	key := threadKey(j, t)
+	state, hold := holdBlocked(t.State, obs.State, d.hold[key], d.tickN)
 	if hold == 0 {
-		delete(d.tabHold, key)
+		delete(d.hold, key)
 	} else {
-		d.tabHold[key] = hold
+		d.hold[key] = hold
 	}
-	d.tabState[key] = held
 	reason := ""
-	if o.Pi != nil {
-		reason = o.Pi.Reason
+	if obs.Pi != nil {
+		reason = obs.Pi.Reason
 	}
-	was := d.tabReason[key]
-	if held == "blocked" {
-		d.tabReason[key] = reason
+	watched, was := d.up[key], d.reason[key]
+	if obs.State != "blocked" {
+		d.up[key] = true
+	}
+	if state == "blocked" {
+		d.reason[key] = reason
 	} else {
-		delete(d.tabReason, key)
+		delete(d.reason, key)
 	}
-	if prev == "" {
-		return "", nil
+	notice := Notice{Slug: j.Slug, Thread: t.ID, Title: ThreadPiName(j, t), Body: reason}
+	if state == t.State {
+		if state == "blocked" && reason == "exited" && was != "" && was != "exited" && d.waiting(t) {
+			d.Notify(notice)
+		}
+		return nil
 	}
-	switch tr := classify(prev, held, reason); {
-	case tr.attention > 0:
-		return reason, set(now)
-	case tr.attention < 0 && ringAt != 0:
-		return "", set(0)
+	tr := classify(t.State, state, reason)
+	fields := map[string]any{}
+	if tr.attention > 0 {
+		fields["attention_at"] = now
+	} else if tr.attention < 0 && t.AttentionAt != 0 {
+		fields["attention_at"] = int64(0)
 	}
-	if held == "blocked" && reason == "exited" && was != "" && was != "exited" {
-		return reason, nil
+	moved, err := d.svc.Store.MoveThreadState(t.ID, t.State, state, fields)
+	if err != nil {
+		return fmt.Errorf("%s · %s: write state %s: %w", j.Slug, t.Name, state, err)
 	}
-	return "", nil
+	if !moved {
+		return nil
+	}
+	log.Printf("%s · %s: %s → %s%s", j.Slug, t.Name, t.State, state, reasonSuffix(reason))
+	if tr.enters != "" {
+		// the columns read in arrival order: the newcomer goes
+		// to the end (a drag that already placed it is left alone)
+		if _, err := d.svc.Store.AppendCard(j.ID, tr.enters, t.ID); err != nil {
+			return fmt.Errorf("%s · %s: board order: %w", j.Slug, t.Name, err)
+		}
+	}
+	t.State = state
+	if tr.attention > 0 && watched {
+		d.Notify(notice)
+	}
+	return nil
+}
+
+func (d *Daemon) waiting(t *store.Thread) bool {
+	cur, err := d.svc.Store.GetThread(t.ID)
+	if err != nil || cur.State != "blocked" || cur.Archived() {
+		return false
+	}
+	j, err := d.svc.Store.GetJobByID(cur.JobID)
+	return err == nil && !j.Closed()
 }
 
 func (d *Daemon) Notify(n Notice) {
@@ -343,7 +322,7 @@ type transition struct {
 // working → blocked drag), so they already know.
 func classify(prev, next, reason string) transition {
 	t := transition{}
-	if pc, nc := DisplayState(&store.Job{State: prev}), DisplayState(&store.Job{State: next}); pc != nc {
+	if pc, nc := displayOf(prev), displayOf(next); pc != nc {
 		t.enters = nc
 	}
 	switch {

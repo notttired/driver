@@ -45,18 +45,13 @@ func TestParseBrowserContext(t *testing.T) {
 }
 
 func TestPaste(t *testing.T) {
-	svc, st, work := threadsFixture(t)
-	j, err := svc.Create("p", "", work, "")
+	svc, _, work := threadsFixture(t)
+	j, err := svc.CreateProject("p", work, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Submit(j); err != nil {
-		t.Fatal(err)
-	}
-	j, _ = st.GetJobBySlug("p")
-	first := firstTab(t, svc, j)
+	first := startThread(t, svc, j, "first", "")
 	jobDir := filepath.Dir(first.PiSession)
-	waitFor(t, "pi to start", func() bool { return readFile(filepath.Join(jobDir, "argv")) != "" })
 	if err := svc.Paste(j, first, "  "); !IsRefusal(err) {
 		t.Fatalf("nothing to paste: %v", err)
 	}
@@ -70,11 +65,7 @@ func TestPaste(t *testing.T) {
 	if typed := readFile(filepath.Join(jobDir, "typed")); strings.Contains(typed, "lines\n") {
 		t.Fatalf("the paste was sent: %q", typed)
 	}
-	th, err := svc.OpenThread(j, 0, "side")
-	if err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "the thread's pi to start", func() bool { return readFile(filepath.Join(filepath.Dir(th.PiSession), "argv")) != "" })
+	th := startThread(t, svc, j, "side", "")
 	if err := svc.Paste(j, th, "to the thread\n"); err != nil {
 		t.Fatal(err)
 	}

@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"driver/internal/jobs"
@@ -22,14 +21,8 @@ func (a *API) jobPaste(w http.ResponseWriter, r *http.Request) {
 	if !decodePost(w, r, &req) {
 		return
 	}
-	j, err := a.Svc.Lookup(strings.TrimSpace(req.Slug))
-	if err != nil {
-		writeFailure(w, "paste", err)
-		return
-	}
-	t, err := a.tab(j, req.Thread)
-	if err != nil {
-		writeThreadFailure(w, err)
+	j, t, ok := a.cardReq(w, "paste", req.Slug, req.Thread)
+	if !ok {
 		return
 	}
 	if err := a.Svc.Paste(j, t, req.Text); err != nil {

@@ -1,9 +1,7 @@
 package api
 
 import (
-	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -15,38 +13,9 @@ import (
 )
 
 func TestPeers(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "d.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	home, work := t.TempDir(), t.TempDir()
-	svc := &jobs.Service{Store: st, Cfg: jobs.Config{Home: home}, Tmux: jobs.NewTmux()}
-	a := New(svc, jobs.NewDaemon(svc), "test")
-	mux := http.NewServeMux()
-	a.Register(mux)
-	call := func(method, path, body string, into any) int {
-		t.Helper()
-		rec := httptest.NewRecorder()
-		var r *http.Request
-		if body != "" {
-			r = httptest.NewRequest(method, path, strings.NewReader(body))
-		} else {
-			r = httptest.NewRequest(method, path, nil)
-		}
-		mux.ServeHTTP(rec, r)
-		if into != nil {
-			if err := json.Unmarshal(rec.Body.Bytes(), into); err != nil {
-				t.Fatalf("%s: %s: %v", path, rec.Body.String(), err)
-			}
-		}
-		return rec.Code
-	}
-
-	j, err := svc.Create("multi", "Multi", work, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	f := newFixture(t, false)
+	svc, st, call := f.svc, f.st, f.call
+	j := f.project("Multi")
 	jobDir := svc.Cfg.FreshJobDir(j)
 	os.MkdirAll(jobDir, 0o755)
 	own := filepath.Join(jobDir, "session.jsonl")
@@ -55,10 +24,9 @@ func TestPeers(t *testing.T) {
 	}
 	header := `{"type":"session","version":3,"id":"h"}` + "\n"
 	os.WriteFile(own, []byte(header+line("u1", "h", "user", "Go.")+line("a1", "u1", "assistant", "Done.")), 0o644)
-	st.UpdateJobFields(j.ID, j.Rev, map[string]any{"state": "blocked"})
-	first := &store.Thread{JobID: j.ID, Name: "Multi", PiSession: own}
+	first := &store.Thread{JobID: j.ID, Name: "Multi", PiSession: own, State: "blocked", CreatedAt: 1}
 	st.CreateThread(first)
-	ci := &store.Thread{JobID: j.ID, Name: "CI", OpenedFrom: first.ID}
+	ci := &store.Thread{JobID: j.ID, Name: "CI", OpenedFrom: first.ID, State: "blocked"}
 	st.CreateThread(ci)
 	cidir := filepath.Join(jobDir, "t1")
 	os.MkdirAll(cidir, 0o755)
@@ -146,14 +114,8 @@ func TestPeers(t *testing.T) {
 	if code := call("GET", "/api/job/threads?"+q(cidir), "", &list); code != http.StatusOK || list.Threads[0].Name != "Topic H" || list.Threads[1].Name != "Topic E" {
 		t.Fatalf("the tabs after the first tab's rename: %d %+v", code, list)
 	}
-	var board struct {
-		Jobs []struct {
-			Slug string `json:"slug"`
-			Name string `json:"name"`
-		} `json:"jobs"`
-	}
-	if code := call("GET", "/api/board", "", &board); code != http.StatusOK || len(board.Jobs) != 1 || board.Jobs[0].Name != "Multi" {
-		t.Fatalf("the card after the first tab's rename: %d %+v", code, board)
+	if b := f.board("multi"); b.Projects[0].Name != "Multi" || shown(b) != "Topic H Topic E" {
+		t.Fatalf("the cards after the renames, and the project's name as it was: %+v %q", b.Projects, shown(b))
 	}
 	if code := call("POST", "/api/job/threads/rename", `{"job_dir":"`+jobDir+`","name":" "}`, nil); code != http.StatusConflict {
 		t.Fatalf("an empty name for the first tab: %d", code)
@@ -173,42 +135,11 @@ func TestPeers(t *testing.T) {
 }
 
 func TestTabWork(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "d.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	home, work := t.TempDir(), t.TempDir()
-	svc := &jobs.Service{Store: st, Cfg: jobs.Config{Home: home}, Tmux: jobs.NewTmux()}
-	a := New(svc, jobs.NewDaemon(svc), "test")
-	mux := http.NewServeMux()
-	a.Register(mux)
-	call := func(method, path, body string, into any) int {
-		t.Helper()
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
-		if into != nil {
-			if err := json.Unmarshal(rec.Body.Bytes(), into); err != nil {
-				t.Fatalf("%s: %s: %v", path, rec.Body.String(), err)
-			}
-		}
-		return rec.Code
-	}
-	j, err := svc.Create("multi", "Multi", work, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	st.UpdateJobFields(j.ID, j.Rev, map[string]any{"state": "blocked", "started_at": int64(1)})
-	jobDir := svc.Cfg.FreshJobDir(j)
-	tabDir := func(name string) string {
-		d := filepath.Join(jobDir, name)
-		os.MkdirAll(d, 0o755)
-		return d
-	}
-	first := &store.Thread{JobID: j.ID, Name: "Multi", PiSession: filepath.Join(tabDir("t1"), "session.jsonl"), StartedAt: 1}
-	st.CreateThread(first)
-	ci := &store.Thread{JobID: j.ID, Name: "CI", PiSession: filepath.Join(tabDir("t2"), "session.jsonl"), StartedAt: 1}
-	st.CreateThread(ci)
+	f := newFixture(t, false)
+	call := f.call
+	j := f.project("Multi")
+	f.stored(j, store.Thread{Name: "Multi", State: "blocked", StartedAt: 1})
+	ci := f.stored(j, store.Thread{Name: "CI", State: "blocked", StartedAt: 1})
 	cidir := filepath.Dir(ci.PiSession)
 
 	type workReply struct {
@@ -249,11 +180,9 @@ func TestTabWork(t *testing.T) {
 		}
 	}
 
-	var b webBoard
-	call("GET", "/api/board", "", &b)
-	if tabs := b.Jobs[0].Threads; len(tabs) != 2 || tabs[0].Issue != "" || tabs[1].Issue != "https://torrent.shopify.io/issues/PG-15" ||
-		len(tabs[1].PRs) != 1 || tabs[1].PRs[0] != "https://delta.shopify.io/shop/world/pull/2498984" {
-		t.Fatalf("the board shows each tab's work: %+v", tabs)
+	if cards := f.board("multi").Threads; len(cards) != 2 || cards[0].Issue != "" || cards[1].Issue != "https://torrent.shopify.io/issues/PG-15" ||
+		len(cards[1].PRs) != 1 || cards[1].PRs[0] != "https://delta.shopify.io/shop/world/pull/2498984" {
+		t.Fatalf("the board shows each card's work: %+v", cards)
 	}
 	var up struct {
 		Issue string   `json:"issue"`

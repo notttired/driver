@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 )
 
 // Job is one row of the jobs table. State is the STORED state (” = draft,
@@ -67,8 +68,9 @@ func scanJob(row interface{ Scan(...any) error }) (*Job, error) {
 	return &j, nil
 }
 
-// CreateJob inserts j (a draft, normally) and fills in its ID, timestamps and
-// rev. A slug held by an active job is ErrSlugTaken.
+// CreateJob inserts j, after every other project in the tab row, and fills in
+// its ID, timestamps, rev and position. A slug held by an active job is
+// ErrSlugTaken.
 func (s *Store) CreateJob(j *Job) (int64, error) {
 	t := now()
 	if j.CreatedAt == 0 {
@@ -81,10 +83,10 @@ func (s *Store) CreateJob(j *Job) (int64, error) {
 		j.Rev = 1
 	}
 	res, err := s.db.Exec(`INSERT INTO jobs (slug, name, dir, model, color, spec, notes, state, outcome,
-		started_at, finished_at, created_at, updated_at, rev, lane_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		started_at, finished_at, created_at, updated_at, rev, lane_id, label, position)
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(MAX(position), -1) + 1 FROM jobs WHERE archived_at IS NULL`,
 		j.Slug, j.Name, j.Dir, j.Model, j.Color, j.Spec, j.Notes, j.State, j.Outcome,
-		j.StartedAt, j.FinishedAt, j.CreatedAt, j.UpdatedAt, j.Rev, j.LaneID)
+		j.StartedAt, j.FinishedAt, j.CreatedAt, j.UpdatedAt, j.Rev, j.LaneID, j.Label)
 	if err != nil {
 		if isUniqueErr(err) {
 			return 0, fmt.Errorf("create job %s: %w", j.Slug, ErrSlugTaken)
@@ -96,6 +98,9 @@ func (s *Store) CreateJob(j *Job) (int64, error) {
 		return 0, fmt.Errorf("create job %s: %w", j.Slug, err)
 	}
 	j.ID = id
+	if err := s.db.QueryRow(`SELECT position FROM jobs WHERE id = ?`, id).Scan(&j.Position); err != nil {
+		return 0, fmt.Errorf("create job %s: %w", j.Slug, err)
+	}
 	return id, nil
 }
 
@@ -293,8 +298,8 @@ func (s *Store) UnarchiveJob(id int64) error {
 	return tx.Commit()
 }
 
-// DeleteJob removes job id for good; its links cascade and its board_order
-// rows are pruned.
+// DeleteJob removes job id for good; its threads and links cascade, and its
+// columns, card order and saved column order go with it.
 func (s *Store) DeleteJob(id int64) error {
 	res, err := s.db.Exec(`DELETE FROM jobs WHERE id = ?`, id)
 	if err != nil {
@@ -308,5 +313,8 @@ func (s *Store) DeleteJob(id int64) error {
 		return fmt.Errorf("delete job %d: %w", id, ErrNotFound)
 	}
 	_, _ = s.db.Exec(`DELETE FROM board_order WHERE job_id = ?`, id)
+	_, _ = s.db.Exec(`DELETE FROM card_order WHERE job_id = ?`, id)
+	_, _ = s.db.Exec(`DELETE FROM lanes WHERE job_id = ?`, id)
+	_, _ = s.db.Exec(`DELETE FROM kv WHERE key = ?`, "board-columns:"+strconv.FormatInt(id, 10))
 	return nil
 }

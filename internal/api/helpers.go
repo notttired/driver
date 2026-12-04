@@ -24,13 +24,15 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
+func isNotFound(err error) bool { return errors.Is(err, store.ErrNotFound) }
+
 // writeFailure maps an engine error onto the contract's status codes: an
-// unknown job is 404, malformed input 400, a validation refusal 409, and
+// unknown project is 404, malformed input 400, a validation refusal 409, and
 // anything else (a store failure) 500.
 func writeFailure(w http.ResponseWriter, what string, err error) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		writeError(w, http.StatusNotFound, "no such job")
+		writeError(w, http.StatusNotFound, "no such project")
 	case errors.Is(err, jobs.ErrBadInput):
 		// the wrapped sentinel's own text is not part of the sentence
 		writeError(w, http.StatusBadRequest, strings.TrimSuffix(err.Error(), ": "+jobs.ErrBadInput.Error()))

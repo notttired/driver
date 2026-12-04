@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -14,40 +13,18 @@ import (
 )
 
 func TestJobNotes(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "d.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	svc := &jobs.Service{Store: st, Cfg: jobs.Config{Home: t.TempDir()}, Tmux: jobs.NewTmux()}
-	a := New(svc, jobs.NewDaemon(svc), "test")
-	j, err := svc.Create("notes", "", t.TempDir(), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	jobDir := svc.Cfg.FreshJobDir(j)
-	if _, err := st.CreateThread(&store.Thread{JobID: j.ID, Name: "notes", PiSession: filepath.Join(jobDir, "session.jsonl")}); err != nil {
-		t.Fatal(err)
-	}
+	f := newFixture(t, false)
+	svc := f.svc
+	j := f.project("notes")
+	jobDir := filepath.Dir(f.stored(j, store.Thread{Name: "notes", State: "blocked"}).PiSession)
 	post := func(body string) (int, map[string]any) {
 		t.Helper()
-		rec := httptest.NewRecorder()
-		a.jobNotes(rec, httptest.NewRequest(http.MethodPost, "/api/job/notes", strings.NewReader(body)))
-		var out map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-			t.Fatalf("%s: %v", rec.Body.String(), err)
-		}
-		return rec.Code, out
+		return f.post("/api/job/notes", body)
 	}
 	get := func(query string) (int, map[string]any) {
 		t.Helper()
-		rec := httptest.NewRecorder()
-		a.jobNotes(rec, httptest.NewRequest(http.MethodGet, "/api/job/notes?"+query, nil))
 		var out map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-			t.Fatalf("%s: %v", rec.Body.String(), err)
-		}
-		return rec.Code, out
+		return f.call(http.MethodGet, "/api/job/notes?"+query, "", &out), out
 	}
 	byDir := "job_dir=" + url.QueryEscape(jobDir)
 	dirJSON, _ := json.Marshal(jobDir)
@@ -69,7 +46,8 @@ func TestJobNotes(t *testing.T) {
 		t.Fatalf("an append goes at the end after a blank line: %q", out["text"])
 	}
 
-	if _, err := svc.Rename(mustLookup(t, svc, "notes"), "renamed", ""); err != nil {
+	renamed := "renamed"
+	if _, err := svc.EditProject(f.lookup("notes"), jobs.ProjectEdit{Name: &renamed}); err != nil {
 		t.Fatal(err)
 	}
 	if code, out := post(`{"job_dir":` + string(dirJSON) + `,"op":"replace","text":"rewritten"}`); code != http.StatusOK || out["ok"] != true {
@@ -79,9 +57,7 @@ func TestJobNotes(t *testing.T) {
 		t.Fatalf("after replace: %q", out["text"])
 	}
 
-	if _, err := svc.Create("empty", "", t.TempDir(), ""); err != nil {
-		t.Fatal(err)
-	}
+	f.project("empty")
 	if code, out := post(`{"slug":"empty","op":"append","text":"first"}`); code != http.StatusOK || out["ok"] != true {
 		t.Fatalf("append by slug: %d %v", code, out)
 	}
@@ -99,16 +75,7 @@ func TestJobNotes(t *testing.T) {
 		out["error"] != "notes exceed 64000 characters" {
 		t.Fatalf("an append past the cap: %d %v", code, out)
 	}
-	if code, out := get("job_dir=" + url.QueryEscape(filepath.Join(svc.Cfg.JobsDir(), "gone-99"))); code != http.StatusNotFound || out["error"] != "no such job" {
+	if code, out := get("job_dir=" + url.QueryEscape(filepath.Join(svc.Cfg.JobsDir(), "gone-99"))); code != http.StatusNotFound || out["error"] != "no such project" {
 		t.Fatalf("unknown job dir: %d %v", code, out)
 	}
-}
-
-func mustLookup(t *testing.T, svc *jobs.Service, slug string) *store.Job {
-	t.Helper()
-	j, err := svc.Lookup(slug)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return j
 }

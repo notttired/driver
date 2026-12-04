@@ -10,7 +10,7 @@ You turn a piece of work into one **tracking issue** and its **sub-issues**
 the work is for and how it is ordered. Each sub-issue is one piece of work
 with steps someone can follow without reading anything twice. Keeping an
 issue current while it is worked on is not this skill's job: Driver's own
-rules do that for the tab that works it.
+rules do that for the thread that works it.
 
 ## Rules
 

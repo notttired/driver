@@ -42,26 +42,6 @@ func IsColumn(c string) bool {
 	return false
 }
 
-// DisplayState maps a stored state onto the board column: ” (not started),
-// ready (pi open, nothing sent) and anything unknown read as draft; working,
-// blocked and done read as themselves.
-func DisplayState(j *store.Job) string {
-	switch j.State {
-	case "working", "blocked", "done":
-		return j.State
-	}
-	return "draft"
-}
-
-// BoardColumn is where the board shows j: the lane it is parked in, else
-// the column its display state names.
-func BoardColumn(j *store.Job) string {
-	if parked := store.ParkedColumn(j); parked != "" {
-		return parked
-	}
-	return DisplayState(j)
-}
-
 // WatchPrompt is what WATCH says to pi.
 const WatchPrompt = `The work on this job is done. Get it merged, then watch over it until it is live and completely stable. Do not stop before it is merged.
 
@@ -86,10 +66,6 @@ const ReviewPrompt = `Get an adversarial review of your work on this job from a 
 
 Do not change any code until I say which findings to fix. If ae-deep-reviewer cannot be spawned, say so and stop; do not review the work yourself in its place.`
 
-// Opened reports whether the job has (or had) a pi session: every stored
-// state but ” — the overlay shows the pane rather than the launch form.
-func Opened(j *store.Job) bool { return j.State != "" }
-
 // Palette is the eight card colours (kraken's names; the UI holds the hexes).
 var Palette = []string{"red", "blue", "green", "yellow", "purple", "orange", "pink", "cyan"}
 
@@ -109,12 +85,41 @@ var slugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 // ValidSlug reports whether s satisfies ^[a-z0-9][a-z0-9-]{0,63}$.
 func ValidSlug(s string) bool { return slugRe.MatchString(s) }
 
-// MaxNameLen bounds a job's name (in runes): one line on a card.
+func Slugify(name string) string {
+	var b strings.Builder
+	dash := true
+	for _, r := range strings.ToLower(name) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			dash = false
+		} else if !dash {
+			b.WriteByte('-')
+			dash = true
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if len(out) > 64 {
+		out = strings.Trim(out[:64], "-")
+	}
+	return out
+}
+
+// MaxNameLen bounds a project's name (in runes): one line on a tab.
 const MaxNameLen = 200
+
+const MaxLabelLen = 40
+
+func CleanLabel(s string) (string, error) {
+	s = strings.Join(strings.Fields(s), " ")
+	if utf8.RuneCountInString(s) > MaxLabelLen {
+		return "", fmt.Errorf("label is too long (max %d characters): %w", MaxLabelLen, ErrBadInput)
+	}
+	return s, nil
+}
 
 // CleanName normalises the name the operator typed: whitespace runs collapse
 // to one space and the ends are trimmed. Longer than MaxNameLen is
-// ErrBadInput; "" is fine (the job then shows its slug).
+// ErrBadInput; "" is fine (the project then shows its slug).
 func CleanName(s string) (string, error) {
 	s = strings.Join(strings.Fields(s), " ")
 	if utf8.RuneCountInString(s) > MaxNameLen {

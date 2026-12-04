@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"driver/internal/jobs"
 	"driver/internal/pi"
 )
 
@@ -116,17 +115,12 @@ func (a *API) jobConversation(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, "conversation", err)
 		return
 	}
-	var conv *webConversation
 	t, err := a.threadParam(j, r)
-	switch {
-	case err == nil:
-		conv, err = a.conversations.getOf(threadKey(j, t), t.PiSession)
-	case jobs.IsRefusal(err):
-		conv, err = a.conversations.getOf("", "")
-	default:
+	if err != nil {
 		writeThreadFailure(w, err)
 		return
 	}
+	conv, err := a.conversations.getOf(threadKey(j, t), t.PiSession)
 	if err != nil {
 		writeFailure(w, "conversation", err)
 		return

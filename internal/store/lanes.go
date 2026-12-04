@@ -128,8 +128,8 @@ func (s *Store) RenameLane(id int64, name string) error {
 	return nil
 }
 
-// DeleteLane removes the lane, takes every job out of it and forgets its
-// order; it returns the ids of the jobs it held.
+// DeleteLane removes the lane, takes every card out of it and forgets its
+// order; it returns the ids of the threads it held.
 func (s *Store) DeleteLane(id int64) ([]int64, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -143,27 +143,27 @@ func (s *Store) DeleteLane(id int64) ([]int64, error) {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil, fmt.Errorf("lane %d: %w", id, ErrNotFound)
 	}
-	rows, err := tx.Query(`SELECT id FROM jobs WHERE lane_id = ? ORDER BY id`, id)
+	rows, err := tx.Query(`SELECT id FROM threads WHERE lane_id = ? ORDER BY id`, id)
 	if err != nil {
 		return nil, fmt.Errorf("delete lane %d: %w", id, err)
 	}
 	var held []int64
 	for rows.Next() {
-		var jobID int64
-		if err := rows.Scan(&jobID); err != nil {
+		var threadID int64
+		if err := rows.Scan(&threadID); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("delete lane %d: %w", id, err)
 		}
-		held = append(held, jobID)
+		held = append(held, threadID)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("delete lane %d: %w", id, err)
 	}
-	if _, err := tx.Exec(`UPDATE jobs SET lane_id = 0 WHERE lane_id = ?`, id); err != nil {
+	if _, err := tx.Exec(`UPDATE threads SET lane_id = 0 WHERE lane_id = ?`, id); err != nil {
 		return nil, fmt.Errorf("delete lane %d: %w", id, err)
 	}
-	if _, err := tx.Exec(`DELETE FROM board_order WHERE "column" = ?`, LaneColumn(id)); err != nil {
+	if _, err := tx.Exec(`DELETE FROM card_order WHERE "column" = ?`, LaneColumn(id)); err != nil {
 		return nil, fmt.Errorf("delete lane %d: %w", id, err)
 	}
 	if err := tx.Commit(); err != nil {

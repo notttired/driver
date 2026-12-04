@@ -178,10 +178,12 @@ describe("threads: shared context", () => {
     assert.equal(body.job_dir, jobDir);
     assert.deepEqual([...body.seen].sort(), ["a1", "a9", "h", "u1", "u9", "x1", "x2"].sort(), "every id on the branch and every id the driver-peers messages carried");
     assert.deepEqual(out?.message, { customType: "driver-peers", content: update.text, display: true, details: { carried: update.carried } });
-    assert.match(sections.driver_threads ?? "", /one of several threads/);
+    assert.match(sections.driver_threads ?? "", /one of several threads of the same Driver project/);
+    assert.match(sections.driver_threads ?? "", /"Context from the other threads of this project"/);
+    assert.doesNotMatch(sections.driver_threads ?? "", /\bjob\b|\btab\b/);
     assert.match(sections.driver_threads ?? "", /git worktree/);
     assert.match(sections.driver_threads ?? "", /stop and tell the user/);
-    assert.match(sections.driver_threads ?? "", /When the user tells you what this thread is for, name your tab/);
+    assert.match(sections.driver_threads ?? "", /When the user tells you what this thread is for, name it with driver_threads rename/);
     assert.doesNotMatch(sections.driver_threads ?? "", /first tab keeps/);
     assert.match(sections.driver_threads ?? "", /You are thread "CI", opened from thread "Multi": the conversation before you were opened is Multi's, copied so you have its context\./);
     assert.match(sections.driver_threads ?? "", /Work done before you were opened belongs to the thread that did it/);
@@ -212,12 +214,12 @@ describe("threads: shared context", () => {
     const sections: Record<string, string> = {};
     await fire("before_agent_start", { messageType: "user", prompt: "hi", systemPromptOptions: { sections } }, ctx());
     assert.match(sections.driver_work ?? "", /When you start work on an issue, set it with driver_work/);
-    assert.doesNotMatch(sections.driver_work ?? "", /This tab works on/);
+    assert.doesNotMatch(sections.driver_work ?? "", /This thread works on/);
 
     reply = () => ({ status: 200, body: { text: "", carried: [], peers: 0, issue: "https://github.com/o/r/issues/7", prs: ["https://github.com/o/r/pull/12"] } });
     const withIssue: Record<string, string> = {};
     await fire("before_agent_start", { messageType: "user", prompt: "hi", systemPromptOptions: { sections: withIssue } }, ctx());
-    assert.match(withIssue.driver_work ?? "", /This tab works on https:\/\/github\.com\/o\/r\/issues\/7/);
+    assert.match(withIssue.driver_work ?? "", /This thread works on https:\/\/github\.com\/o\/r\/issues\/7/);
     assert.match(withIssue.driver_work ?? "", /https:\/\/github\.com\/o\/r\/pull\/12/);
     assert.match(withIssue.driver_work ?? "", /never post what is already there/);
     const rules = withIssue.driver_work ?? "";
@@ -227,7 +229,7 @@ describe("threads: shared context", () => {
     assert.match(rules, /tick the steps that are done and say where each open step stands/);
     assert.match(rules, /Whenever you edit it, for any reason, bring all of it up to date/);
     assert.match(rules, /When what you find differs from what you were told.*record what you found and say so/);
-    assert.match(rules, /Ask the user first only before taking an issue assigned to someone else, touching an issue that is not this tab's, and assigning or mentioning anyone but the user/);
+    assert.match(rules, /Ask the user first only before taking an issue assigned to someone else, touching an issue that is not this thread's, and assigning or mentioning anyone but the user/);
   });
 
   it("offers pi the skills Driver ships", async () => {
@@ -242,8 +244,8 @@ describe("threads: shared context", () => {
     const { tools } = loadAll({ DRIVER_JOB_DIR: jobDir, DRIVER_SERVE: serve });
     const tool = tools.get("driver_work")!;
     const set = text(await tool.execute("c1", { action: "issue", url: "https://github.com/o/r/issues/7" }));
-    assert.match(set, /^This tab's issue: https:\/\/github\.com\/o\/r\/issues\/7/);
-    assert.match(set, /This tab works on https:\/\/github\.com\/o\/r\/issues\/7\. This issue is yours to keep current/);
+    assert.match(set, /^This thread's issue: https:\/\/github\.com\/o\/r\/issues\/7/);
+    assert.match(set, /This thread works on https:\/\/github\.com\/o\/r\/issues\/7\. This issue is yours to keep current/);
     assert.match(set, /assign it to the user/);
     reply = () => ({ status: 200, body: { ok: true, issue: "https://github.com/o/r/issues/7", prs: ["https://github.com/o/r/pull/12"] } });
     assert.doesNotMatch(text(await tool.execute("c2", { action: "add_pr", url: "https://github.com/o/r/pull/12" })), /This issue is yours to keep current/);
@@ -258,14 +260,14 @@ describe("threads: shared context", () => {
     assert.ok(tool, "driver_work is registered in a driver job");
     assert.equal(
       text(await tool.execute("c1", { action: "add_pr", url: "https://github.com/o/r/pull/12" })),
-      "This tab's issue: https://github.com/o/r/issues/7\nIts open PRs:\n- https://github.com/o/r/pull/12",
+      "This thread's issue: https://github.com/o/r/issues/7\nIts open PRs:\n- https://github.com/o/r/pull/12",
     );
     assert.deepEqual(seen, [{ method: "POST", url: "/api/job/threads/work", body: { job_dir: jobDir, op: "add_pr", url: "https://github.com/o/r/pull/12" } }]);
     reply = () => ({ status: 200, body: { ok: true, issue: "", prs: [] } });
-    assert.equal(text(await tool.execute("c2", { action: "show" })), "This tab has no issue and no open PRs.");
+    assert.equal(text(await tool.execute("c2", { action: "show" })), "This thread has no issue and no open PRs.");
     await assert.rejects(tool.execute("c3", { action: "add_pr" }), { message: "add_pr needs a url" });
-    reply = () => ({ status: 409, body: { error: "not one of this tab's PRs" } });
-    await assert.rejects(tool.execute("c4", { action: "remove_pr", url: "https://x.io/pull/1" }), { message: "not one of this tab's PRs" });
+    reply = () => ({ status: 409, body: { error: "not one of this thread's PRs" } });
+    await assert.rejects(tool.execute("c4", { action: "remove_pr", url: "https://x.io/pull/1" }), { message: "not one of this thread's PRs" });
   });
 
   it("keeps the rules once the job has threads, even with nothing new", async () => {
@@ -318,7 +320,7 @@ describe("threads: shared context", () => {
     const { tools } = loadAll({ DRIVER_JOB_DIR: jobDir, DRIVER_SERVE: serve });
     const tool = tools.get("driver_threads");
     assert.ok(tool, "driver_threads is registered in a driver job");
-    assert.equal(text(await tool.execute("c1", { action: "list" })), "Threads of this job:\n- 0: Multi (waiting)\n- 2: CI (working) — you");
+    assert.equal(text(await tool.execute("c1", { action: "list" })), "Threads of this project:\n- 0: Multi (waiting)\n- 2: CI (working) — you");
     assert.equal(text(await tool.execute("c2", { action: "history", thread: 0 })), "[10:00] user: Go.\n[10:01] assistant: Done.");
     assert.equal(seen[1]!.url, `/api/job/threads/history?job_dir=${encodeURIComponent(jobDir)}&thread=0`);
     await assert.rejects(tool.execute("c3", { action: "history" }), { message: "history needs a thread id" });
@@ -330,7 +332,7 @@ describe("threads: shared context", () => {
     reply = () => ({ status: 200, body: { ok: true, name: "Topic E", pi_name: "Multi · Topic E" } });
     const { tools, sessionNames } = loadAll({ DRIVER_JOB_DIR: jobDir, DRIVER_SERVE: serve });
     const tool = tools.get("driver_threads")!;
-    assert.equal(text(await tool.execute("c1", { action: "rename", name: "Topic E" })), 'Your tab is now named "Topic E".');
+    assert.equal(text(await tool.execute("c1", { action: "rename", name: "Topic E" })), 'Your thread is now named "Topic E".');
     assert.deepEqual(seen, [{ method: "POST", url: "/api/job/threads/rename", body: { job_dir: jobDir, name: "Topic E" } }]);
     assert.deepEqual(sessionNames, ["Multi · Topic E"]);
   });

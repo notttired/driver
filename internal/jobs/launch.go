@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"cmp"
 	"path/filepath"
 	"strings"
 
@@ -12,22 +13,24 @@ func ShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// LaunchCommand assembles the sh command a job's tmux session runs:
+// ThreadLaunchCommand assembles the sh command a thread's tmux session runs:
 //
-//	env DRIVER_JOB_DIR='<jobdir>' DRIVER_JOB_SLUG='<slug>' DRIVER_SERVE='http://127.0.0.1:<port>' \
+//	env DRIVER_JOB_DIR='<thread dir>' DRIVER_JOB_SLUG='<slug>' DRIVER_SERVE='http://127.0.0.1:<port>' \
 //	  <pi> --session '<sessionFile>' --name '<name>' [--model '<model>'] \
 //	  -e '<home>/ext/driver.ts' <DRIVER_PI_FLAGS>
 //
 // No prompt unless one is given (a retry resumes a turn pi was cut off in
-// with `-- 'continue'`): pi opens at its editor and the job is briefed in
-// its pane. The same command serves a submit (sessionFile is a fresh
-// `<jobdir>/session.jsonl`), a reactivate and a retry (the job's current
-// session file, which pi resumes; pi may have moved off session.jsonl with a
-// /fork or /new of its own — the tick follows it, see daemon.followSession).
-// pi's session name is the job's display name, with the tab's after it when
-// the tab has a name of its own, so pi's footer reads as the board does.
+// with `-- 'continue'`): pi opens at its editor and the thread is briefed in
+// its pane. The same command serves a new thread (sessionFile is a fresh
+// `<thread dir>/session.jsonl`), a reactivate and a retry (the thread's
+// current session file, which pi resumes; pi may have moved off session.jsonl
+// with a /fork or /new of its own — the tick follows it, see
+// daemon.followThreadSession). The model is the thread's own, else its
+// project's. pi's session name is the project's display name, with the
+// thread's after it when the thread has a name of its own, so pi's footer
+// reads as the board does.
 func (c Config) ThreadLaunchCommand(j *store.Job, t *store.Thread, piBin, sessionFile string, prompt ...string) string {
-	return c.launchCommand(j, ThreadPiName(j, t), piBin, filepath.Dir(sessionFile), sessionFile, prompt...)
+	return c.launchCommand(j, ThreadPiName(j, t), cmp.Or(t.Model, j.Model), piBin, filepath.Dir(sessionFile), sessionFile, prompt...)
 }
 
 func ThreadPiName(j *store.Job, t *store.Thread) string {
@@ -37,7 +40,7 @@ func ThreadPiName(j *store.Job, t *store.Thread) string {
 	return j.DisplayName() + " · " + t.Name
 }
 
-func (c Config) launchCommand(j *store.Job, name, piBin, jobDir, sessionFile string, prompt ...string) string {
+func (c Config) launchCommand(j *store.Job, name, model, piBin, jobDir, sessionFile string, prompt ...string) string {
 	words := []string{
 		"env",
 		"DRIVER_JOB_DIR=" + ShellQuote(jobDir),
@@ -47,8 +50,8 @@ func (c Config) launchCommand(j *store.Job, name, piBin, jobDir, sessionFile str
 		"--session", ShellQuote(sessionFile),
 		"--name", ShellQuote(name),
 	}
-	if j.Model != "" {
-		words = append(words, "--model", ShellQuote(j.Model))
+	if model != "" {
+		words = append(words, "--model", ShellQuote(model))
 	}
 	words = append(words, "-e", ShellQuote(c.ExtPath()))
 	for _, f := range c.PiFlags {

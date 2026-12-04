@@ -7,8 +7,8 @@ import (
 	"driver/internal/store"
 )
 
-// startingGrace is how long a freshly launched job may go without a
-// status.json before it reads as blocked ("silent").
+// startingGrace is how long a freshly launched pi may go without a
+// status.json before its thread reads as blocked ("silent").
 const startingGrace = 120
 
 // PiInfo is the board's `pi` object: pi's state as the daemon last read it,
@@ -23,33 +23,17 @@ type PiInfo struct {
 	TS     int64  `json:"ts"`
 }
 
-// Observation is one derivation: the state the job SHOULD be in now and
-// pi's reading behind it (nil for not-started drafts and done jobs).
+// Observation is one derivation: the state the thread SHOULD be in now and
+// pi's reading behind it.
 type Observation struct {
 	State string
 	Pi    *PiInfo
 }
 
-// Observe derives a job's state (docs/DESIGN.md "State derivation") from its
-// stored state and its open tabs' observations. It is pure, so the tick and
-// the board share it.
-func Observe(j *store.Job, tabs []Observation) Observation {
-	switch j.State {
-	case "":
-		return Observation{State: "draft"}
-	case "done":
-		return Observation{State: "done"}
-	}
-	if len(tabs) == 0 {
-		return Observation{State: "blocked", Pi: &PiInfo{State: "exited", Reason: "exited", TS: j.StartedAt}}
-	}
-	return Combine(tabs)
-}
-
-// ObserveThread derives one tab's state from
-// the job's stored state (ready, working or blocked: the column a pi that
-// has not reported yet keeps), the pi's tmux liveness, its status.json and
-// the clock.
+// ObserveThread derives a thread's state (docs/DESIGN.md "State
+// derivation") from its stored state (ready, working or blocked: the column
+// a pi that has not reported yet keeps), its pi's tmux liveness, its
+// status.json and the clock. It is pure, so the tick and the board share it.
 func ObserveThread(stored string, startedAt int64, live bool, st *pi.Status, now int64) Observation {
 	if !live {
 		ts := startedAt
@@ -61,8 +45,8 @@ func ObserveThread(stored string, startedAt int64, live bool, st *pi.Status, now
 	if st == nil {
 		if now-startedAt < startingGrace {
 			// a just-opened pi keeps its column (ready stays in DRAFT, a
-			// blocked job's fork or thread in BLOCKED) while it boots and the
-			// extension writes its first status
+			// fork in BLOCKED) while it boots and the extension writes its
+			// first status
 			state := "working"
 			if stored == "ready" || stored == "blocked" {
 				state = stored
@@ -84,21 +68,7 @@ func ObserveThread(stored string, startedAt int64, live bool, st *pi.Status, now
 	return Observation{State: "blocked", Pi: info}
 }
 
-// Combine folds the observations of a job's threads into the job's: working
-// while any thread works, else blocked when any thread waits, else ready.
-// The first thread in that state speaks for the job (its pi on the card).
-func Combine(obs []Observation) Observation {
-	for _, want := range []string{"working", "blocked", "ready"} {
-		for _, o := range obs {
-			if o.State == want {
-				return o
-			}
-		}
-	}
-	return obs[0]
-}
-
-// holdBlocked confirms a working job's blocked reading over two consecutive
+// holdBlocked confirms a working thread's blocked reading over two consecutive
 // ticks before the daemon acts on it (kraken's one-tick hold: it hides any
 // one-tick misread, and the idle a resumed session reports at session_start
 // before its operator has typed). It returns the state to act on and the tick to

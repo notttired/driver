@@ -497,21 +497,11 @@ func TestLanes(t *testing.T) {
 		t.Fatalf("blocked order %v", order["blocked"])
 	}
 
-	freed, err := s.DeleteLane(later.ID)
-	if err != nil || len(freed) != 2 {
-		t.Fatalf("delete: %v %v", freed, err)
+	if _, err := s.DeleteLane(later.ID); err != nil {
+		t.Fatalf("delete: %v", err)
 	}
 	if _, err := s.DeleteLane(later.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("delete twice: %v", err)
-	}
-	for _, id := range []int64{a, b} {
-		if got, _ := s.GetJobByID(id); got.LaneID != 0 {
-			t.Fatalf("job %d still in the deleted lane: %+v", id, got)
-		}
-	}
-	order, _ = s.GetBoardOrder()
-	if len(order[LaneColumn(later.ID)]) != 0 {
-		t.Fatalf("deleted lane still ordered: %v", order)
 	}
 	lanes, _ = s.ListLanes()
 	if len(lanes) != 1 || lanes[0].ID != review.ID {
@@ -927,5 +917,58 @@ func TestThreadCardFields(t *testing.T) {
 	s.UpdateThreadFields(th.ID, map[string]any{"name": "B"})
 	if got, _ = s.GetThread(th.ID); got.Name != "B" || got.UpdatedAt <= 60 {
 		t.Fatalf("an edit stamps the card: %+v", got)
+	}
+}
+
+func TestProjects(t *testing.T) {
+	s := open(t)
+	a := &Job{Slug: "a", Label: "first"}
+	b := &Job{Slug: "b"}
+	s.CreateJob(a)
+	s.CreateJob(b)
+	if got, _ := s.GetJobByID(a.ID); got.Label != "first" || got.Position != 0 || a.Position != 0 {
+		t.Fatalf("a project keeps its label: %+v", got)
+	}
+	if got, _ := s.GetJobByID(b.ID); got.Position != 1 || b.Position != 1 {
+		t.Fatalf("a new project goes last: %+v", got)
+	}
+
+	lane, _ := s.AddLaneTo(a.ID, "later")
+	other, _ := s.AddLaneTo(b.ID, "later")
+	parked := &Thread{JobID: a.ID, Name: "parked", State: "working", LaneID: lane.ID}
+	s.CreateThread(parked)
+	s.AppendCard(a.ID, LaneColumn(lane.ID), parked.ID)
+	s.SetKV("board-columns:"+strconv.FormatInt(a.ID, 10), `["done"]`)
+
+	freed, err := s.DeleteLane(lane.ID)
+	if err != nil || !equalInts(freed, []int64{parked.ID}) {
+		t.Fatalf("removing a column answers the cards it held: %v %v", freed, err)
+	}
+	if got, _ := s.GetThread(parked.ID); got.LaneID != 0 {
+		t.Fatalf("its cards are no longer parked: %+v", got)
+	}
+	if order, _ := s.CardOrder(a.ID); len(order[LaneColumn(lane.ID)]) != 0 {
+		t.Fatalf("its order is forgotten: %v", order)
+	}
+
+	again, _ := s.AddLaneTo(a.ID, "again")
+	s.AppendCard(a.ID, "working", parked.ID)
+	if err := s.DeleteJob(a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetLane(again.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a deleted project's columns go with it: %v", err)
+	}
+	if order, _ := s.CardOrder(a.ID); len(order) != 0 {
+		t.Fatalf("and its card order: %v", order)
+	}
+	if _, err := s.GetKV("board-columns:" + strconv.FormatInt(a.ID, 10)); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("and its saved columns: %v", err)
+	}
+	if _, err := s.GetThread(parked.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("and its threads: %v", err)
+	}
+	if lanes, _ := s.ListLanesOf(b.ID); len(lanes) != 1 || lanes[0].ID != other.ID {
+		t.Fatalf("another project's columns stay: %v", lanes)
 	}
 }

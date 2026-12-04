@@ -1,110 +1,47 @@
 package api
 
 import (
-	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"driver/internal/jobs"
-	"driver/internal/store"
 )
 
 func TestPasteAndSettings(t *testing.T) {
-	tmux := jobs.NewTmux()
-	if !tmux.Available() {
-		t.Skip("tmux not on PATH")
-	}
-	sock, err := os.MkdirTemp("", "drvtmux")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(sock) })
-	t.Setenv("TMUX_TMPDIR", sock)
-	t.Setenv("TMUX", "")
-	t.Cleanup(func() { tmux.KillSession("drv-p-1") })
-
-	st, err := store.Open(filepath.Join(t.TempDir(), "d.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	home, work, userHome := t.TempDir(), t.TempDir(), t.TempDir()
+	f := newFixture(t, true)
+	call, home, userHome := f.call, f.home, f.svc.Cfg.UserHome
 	os.MkdirAll(filepath.Join(userHome, "Desktop"), 0o755)
-	fakePi := filepath.Join(t.TempDir(), "pi")
-	os.WriteFile(fakePi, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$DRIVER_JOB_DIR/argv\"\ncat > \"$DRIVER_JOB_DIR/typed\"\n"), 0o755)
-	svc := &jobs.Service{Store: st, Cfg: jobs.Config{Home: home, Port: 7781, PiBin: fakePi, UserHome: userHome, Browser: "No Such Browser"}, Tmux: tmux}
-	a := New(svc, jobs.NewDaemon(svc), "test")
-	mux := http.NewServeMux()
-	a.Register(mux)
-	call := func(method, path, body string, into any) int {
-		t.Helper()
-		rec := httptest.NewRecorder()
-		var r *http.Request
-		if body != "" {
-			r = httptest.NewRequest(method, path, strings.NewReader(body))
-		} else {
-			r = httptest.NewRequest(method, path, nil)
-		}
-		mux.ServeHTTP(rec, r)
-		if into != nil {
-			if err := json.Unmarshal(rec.Body.Bytes(), into); err != nil {
-				t.Fatalf("%s: %s: %v", path, rec.Body.String(), err)
-			}
-		}
-		return rec.Code
+	j := f.project("p")
+	th := f.started(j, "first")
+	paste := func(thread int64, text string) int {
+		return call("POST", "/api/job/paste", `{"slug":"p","thread":`+jsonInt(thread)+`,"text":"`+text+`"}`, nil)
 	}
 
-	j, err := svc.Create("p", "", work, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if code := call("POST", "/api/job/paste", `{"slug":"p","text":"hi"}`, nil); code != http.StatusConflict {
-		t.Fatalf("paste into a job with no pane: %d", code)
-	}
-	if err := svc.Submit(j); err != nil {
-		t.Fatal(err)
-	}
-	j, _ = st.GetJobBySlug("p")
-	first, err := svc.FirstTab(j)
-	if err != nil {
-		t.Fatal(err)
-	}
-	jobDir := filepath.Dir(first.PiSession)
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		if b, _ := os.ReadFile(filepath.Join(jobDir, "argv")); len(b) > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("pi never started")
-		}
-	}
-	if code := call("POST", "/api/job/paste", `{"slug":"p","text":"from the board\n"}`, nil); code != http.StatusOK {
+	if code := paste(th.ID, `from the board\n`); code != http.StatusOK {
 		t.Fatalf("paste: %d", code)
 	}
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		if b, _ := os.ReadFile(filepath.Join(jobDir, "typed")); strings.Contains(string(b), "from the board") {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the paste never landed")
-		}
-	}
-	if code := call("POST", "/api/job/paste", `{"slug":"p","text":"  "}`, nil); code != http.StatusConflict {
+	f.waitFor("the paste to land", func() bool { return strings.Contains(f.read(th, "typed"), "from the board") })
+	if code := paste(th.ID, "  "); code != http.StatusConflict {
 		t.Fatalf("an empty paste: %d", code)
 	}
-	if code := call("POST", "/api/job/paste", `{"slug":"p","text":"`+strings.Repeat("x", 64001)+`"}`, nil); code != http.StatusBadRequest {
+	if code := paste(th.ID, strings.Repeat("x", 64001)); code != http.StatusBadRequest {
 		t.Fatalf("a long paste: %d", code)
 	}
-	if code := call("POST", "/api/job/paste", `{"slug":"p","thread":99,"text":"x"}`, nil); code != http.StatusNotFound {
+	if code := paste(99, "x"); code != http.StatusNotFound {
 		t.Fatalf("an unknown thread: %d", code)
 	}
-	if code := call("POST", "/api/job/paste", `{"slug":"nope","text":"x"}`, nil); code != http.StatusNotFound {
-		t.Fatalf("an unknown job: %d", code)
+	if code := call("POST", "/api/job/paste", `{"slug":"p","text":"x"}`, nil); code != http.StatusBadRequest {
+		t.Fatalf("a paste needs a thread: %d", code)
+	}
+	if code := call("POST", "/api/job/paste", `{"slug":"nope","thread":1,"text":"x"}`, nil); code != http.StatusNotFound {
+		t.Fatalf("an unknown project: %d", code)
+	}
+	f.post("/api/done", on("p", th))
+	if code := paste(th.ID, "hi"); code != http.StatusConflict {
+		t.Fatalf("paste into a thread with no pane: %d", code)
 	}
 
 	// the front tab of a browser that is not running

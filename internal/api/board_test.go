@@ -1,11 +1,8 @@
 package api
 
 import (
-	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,74 +10,120 @@ import (
 	"driver/internal/store"
 )
 
-func TestBoardRetryable(t *testing.T) {
-	tmux := jobs.NewTmux()
-	if !tmux.Available() {
-		t.Skip("tmux not on PATH")
+func TestBoardProjects(t *testing.T) {
+	f := newFixture(t, false)
+	if b := f.board(""); len(b.Projects) != 0 || b.Project != "" || len(b.Threads) != 0 || strings.Join(b.Columns, " ") != "draft working blocked done" || b.Contract != Contract {
+		t.Fatalf("a board with no project yet: %+v", b)
 	}
-	sock, err := os.MkdirTemp("", "drvtmux")
-	if err != nil {
+	multi, other, shut := f.project("Multi"), f.project("Other"), f.project("Shut")
+	name, label, color, model := "Multi", "In review", "blue", "opus"
+	multi, _ = f.svc.EditProject(multi, jobs.ProjectEdit{Name: &name, Label: &label, Color: &color, Model: &model})
+	f.svc.SetNotes(multi, "remember")
+	lane, _ := f.svc.AddLane(multi, "Later")
+	a := f.stored(multi, store.Thread{Name: "A", State: "working", StartedAt: 1, Model: "sonnet", Color: "red", IssueURL: "https://github.com/o/r/issues/7"})
+	b := f.stored(multi, store.Thread{Name: "B", State: "blocked", StartedAt: 1, AttentionAt: 5})
+	f.stored(multi, store.Thread{Name: "C", State: "ready", StartedAt: 1})
+	f.stored(multi, store.Thread{Name: "D", State: ""})
+	f.stored(multi, store.Thread{Name: "E", State: "done", Outcome: "accepted", FinishedAt: 9})
+	f.stored(multi, store.Thread{Name: "F", State: "blocked", LaneID: lane.ID})
+	f.stored(multi, store.Thread{Name: "G", State: "done", ArchivedAt: 20})
+	f.stored(multi, store.Thread{Name: "H", State: "done", ArchivedAt: 30, OpenedFrom: a.ID})
+	f.stored(other, store.Thread{Name: "X", State: "blocked", AttentionAt: 6})
+	f.stored(other, store.Thread{Name: "Y", State: "blocked"})
+	f.stored(shut, store.Thread{Name: "Z", State: "working", AttentionAt: 7})
+	f.st.SetCardColumn(multi.ID, "blocked", []int64{b.ID})
+	shut, _ = f.svc.Lookup("shut")
+	if err := f.svc.CloseProject(shut); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(sock) })
-	t.Setenv("TMUX_TMPDIR", sock)
-	t.Setenv("TMUX", "")
 
-	st, err := store.Open(filepath.Join(t.TempDir(), "d.db"))
-	if err != nil {
-		t.Fatal(err)
+	got := f.board("multi")
+	if len(got.Projects) != 2 || got.Closed != 1 {
+		t.Fatalf("a tab for each open project: %+v closed %d", got.Projects, got.Closed)
 	}
-	defer st.Close()
-	home, work := t.TempDir(), t.TempDir()
-	svc := &jobs.Service{Store: st, Cfg: jobs.Config{Home: home}, Tmux: tmux}
-	a := New(svc, jobs.NewDaemon(svc), "test")
-	t.Cleanup(func() {
-		for _, s := range []string{"drv-failed-1", "drv-waiting-2"} {
-			tmux.KillSession(s)
-		}
-	})
-
-	failed := `{"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"Connection error."}}`
-	answered := `{"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant","content":[{"type":"text","text":"Done."}],"stopReason":"stop"}}`
-	put := func(slug, state, last string, live bool) {
-		t.Helper()
-		j, err := svc.Create(slug, "", work, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		dir := svc.Cfg.FreshJobDir(j)
-		os.MkdirAll(dir, 0o755)
-		session := filepath.Join(dir, "session.jsonl")
-		os.WriteFile(session, []byte(`{"type":"message","id":"u1","message":{"role":"user","content":"Go."}}`+"\n"+last+"\n"), 0o644)
-		os.WriteFile(filepath.Join(dir, "status.json"), []byte(`{"state":"idle"}`), 0o644)
-		sess := jobs.FreshSessionName(j)
-		if live {
-			if err := tmux.NewSession(sess, work, slug, slug, "sleep 60"); err != nil {
-				t.Fatal(err)
+	if p := got.Projects[0]; p.Slug != "multi" || p.Name != "Multi" || p.Label != "In review" || p.Color != "blue" || p.Model != "opus" || p.Dir != f.work || !p.HasNotes ||
+		p.Counts["draft"] != 2 || p.Counts["working"] != 1 || p.Counts["blocked"] != 1 || p.Counts["done"] != 1 || !p.Attention {
+		t.Fatalf("the project in view: its cards counted by the state column they sit in, parked and archived ones left out: %+v", p)
+	}
+	if p := got.Projects[1]; p.Slug != "other" || p.Counts["blocked"] != 2 || p.Counts["working"] != 0 || !p.Attention || p.HasNotes {
+		t.Fatalf("another project's counts and ring: %+v", p)
+	}
+	if got.Project != "multi" || shown(got) != "C D A B E F" {
+		t.Fatalf("the cards are the named project's alone, column by column: %s %q", got.Project, shown(got))
+	}
+	if n := len(got.Threads); n != 8 || got.Threads[6].Name != "H" || !got.Threads[6].Archived || got.Threads[7].Name != "G" || got.Threads[6].From != a.ID {
+		t.Fatalf("archived cards come last, the one archived last first: %+v", got.Threads[6:])
+	}
+	if len(got.Lanes) != 1 || got.Lanes[0].Name != "Later" || strings.Join(got.Columns, " ") != "draft working blocked done lane:"+jsonInt(lane.ID) {
+		t.Fatalf("the project's own columns: %+v %v", got.Lanes, got.Columns)
+	}
+	cards := cardsOf(got)
+	if c := cards[a.ID]; c.State != "working" || !c.Opened || c.Model != "sonnet" || c.Color != "red" || c.Issue != "https://github.com/o/r/issues/7" || c.Attention || c.Pi == nil {
+		t.Fatalf("a working card: %+v", c)
+	}
+	if c := cards[b.ID]; c.State != "blocked" || !c.Attention || c.Pi == nil || c.Pi.Reason != "exited" {
+		t.Fatalf("a waiting card with its ring: %+v", c)
+	}
+	for _, c := range got.Threads {
+		switch c.Name {
+		case "C":
+			if c.State != "draft" || !c.Opened {
+				t.Fatalf("an open draft: %+v", c)
+			}
+		case "D":
+			if c.State != "draft" || c.Opened || c.Pi != nil {
+				t.Fatalf("a draft that is not started: %+v", c)
+			}
+		case "E":
+			if c.State != "done" || c.Outcome != "accepted" || c.FinishedAt != 9 || c.Pi != nil || c.Live {
+				t.Fatalf("a done card: %+v", c)
+			}
+		case "F":
+			if c.State != "blocked" || c.Lane != lane.ID {
+				t.Fatalf("a parked card: %+v", c)
 			}
 		}
-		if _, err := st.UpdateJobFields(j.ID, j.Rev, map[string]any{"state": state, "started_at": int64(1)}); err != nil {
-			t.Fatal(err)
-		}
-		st.CreateThread(&store.Thread{JobID: j.ID, Name: slug, PiSession: session, Tmux: sess, StartedAt: 1})
 	}
-	put("failed", "blocked", failed, true)
-	put("waiting", "blocked", answered, true)
-	put("exited", "blocked", answered, false)
-	put("exited-failed", "blocked", failed, false)
-	put("busy", "working", failed, false)
 
-	rec := httptest.NewRecorder()
-	a.board(rec, httptest.NewRequest(http.MethodGet, "/api/board", nil))
-	var b webBoard
-	if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil {
-		t.Fatalf("%s: %v", rec.Body.String(), err)
+	if got := f.board("other"); got.Project != "other" || shown(got) != "X Y" || len(got.Lanes) != 0 || strings.Join(got.Columns, " ") != "draft working blocked done" || len(got.Projects) != 2 {
+		t.Fatalf("another project has its own cards and columns: %+v", got)
 	}
-	got := map[string]webJob{}
-	for _, j := range b.Jobs {
-		got[j.Slug] = j
+	for _, slug := range []string{"", "nope", "shut"} {
+		if got := f.board(slug); got.Project != "multi" {
+			t.Fatalf("project %q is not open: the first open project is served, got %q", slug, got.Project)
+		}
 	}
-	for slug, want := range map[string]struct {
+	if code := f.call(http.MethodPost, "/api/board", "{}", nil); code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST board: %d", code)
+	}
+}
+
+func TestBoardRetryable(t *testing.T) {
+	f := newFixture(t, true)
+	j := f.project("Multi")
+	put := func(name, state, last string, live bool) *store.Thread {
+		t.Helper()
+		th := f.stored(j, store.Thread{Name: name, State: state, StartedAt: 1})
+		os.WriteFile(th.PiSession, []byte(sessionHeader+userTurn+last), 0o644)
+		f.says(th, "idle")
+		if live {
+			sess := jobs.ThreadSessionName(j, th)
+			if err := f.svc.Tmux.NewSession(sess, f.work, name, j.Slug, "sleep 60"); err != nil {
+				t.Fatal(err)
+			}
+			f.st.UpdateThreadFields(th.ID, map[string]any{"tmux": sess})
+		}
+		return th
+	}
+	ids := map[string]int64{
+		"failed":        put("failed", "blocked", failedTurn, true).ID,
+		"waiting":       put("waiting", "blocked", answeredTurn, true).ID,
+		"exited":        put("exited", "blocked", answeredTurn, false).ID,
+		"exited-failed": put("exited-failed", "blocked", failedTurn, false).ID,
+		"busy":          put("busy", "working", failedTurn, false).ID,
+	}
+	cards := cardsOf(f.board("multi"))
+	for name, want := range map[string]struct {
 		retryable     bool
 		state, errMsg string
 	}{
@@ -90,104 +133,59 @@ func TestBoardRetryable(t *testing.T) {
 		"exited-failed": {true, "exited", "Connection error."},
 		"busy":          {false, "", ""},
 	} {
-		j := got[slug]
+		c := cards[ids[name]]
 		state, errMsg := "", ""
-		if j.Pi != nil && j.State == "blocked" {
-			state, errMsg = j.Pi.State, j.Pi.Error
+		if c.Pi != nil && c.State == "blocked" {
+			state, errMsg = c.Pi.State, c.Pi.Error
 		}
-		if j.Retryable != want.retryable || state != want.state || errMsg != want.errMsg {
-			t.Errorf("%s: retryable=%v pi=%+v", slug, j.Retryable, j.Pi)
+		if c.Retryable != want.retryable || state != want.state || errMsg != want.errMsg {
+			t.Errorf("%s: retryable=%v pi=%+v", name, c.Retryable, c.Pi)
 		}
 	}
 }
 
-func TestBoardTabRings(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "d.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	home, work := t.TempDir(), t.TempDir()
-	svc := &jobs.Service{Store: st, Cfg: jobs.Config{Home: home}, Tmux: jobs.NewTmux()}
-	a := New(svc, jobs.NewDaemon(svc), "test")
-	mux := http.NewServeMux()
-	a.Register(mux)
-	call := func(method, path, body string, into any) int {
+func TestBoardRings(t *testing.T) {
+	f := newFixture(t, false)
+	j := f.project("Multi")
+	ci := f.stored(j, store.Thread{Name: "CI", State: "working", StartedAt: 1, UpdatedAt: 100})
+	docs := f.stored(j, store.Thread{Name: "Docs", State: "working", StartedAt: 1})
+	rings := func() (tab bool, cards map[int64]bool) {
 		t.Helper()
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
-		if into != nil {
-			if err := json.Unmarshal(rec.Body.Bytes(), into); err != nil {
-				t.Fatalf("%s: %s: %v", path, rec.Body.String(), err)
-			}
+		b := f.board("multi")
+		cards = map[int64]bool{}
+		for _, c := range b.Threads {
+			cards[c.ID] = c.Attention
 		}
-		return rec.Code
+		return b.Projects[0].Attention, cards
 	}
-	j, err := svc.Create("multi", "Multi", work, "")
-	if err != nil {
-		t.Fatal(err)
+	if tab, cards := rings(); tab || cards[ci.ID] || cards[docs.ID] {
+		t.Fatalf("no rings yet: tab %v cards %v", tab, cards)
 	}
-	st.UpdateJobFields(j.ID, j.Rev, map[string]any{"state": "working", "started_at": int64(1)})
-	first := &store.Thread{JobID: j.ID, Name: "Multi", StartedAt: 1}
-	st.CreateThread(first)
-	ci := &store.Thread{JobID: j.ID, Name: "CI", StartedAt: 1}
-	st.CreateThread(ci)
-	docs := &store.Thread{JobID: j.ID, Name: "Docs", StartedAt: 1}
-	st.CreateThread(docs)
-
-	tabs := func() (card bool, rings map[int64]bool) {
-		t.Helper()
-		var b webBoard
-		if code := call("GET", "/api/board", "", &b); code != http.StatusOK || len(b.Jobs) != 1 || len(b.Jobs[0].Threads) != 3 {
-			t.Fatalf("board: %d %+v", code, b.Jobs)
-		}
-		rings = map[int64]bool{}
-		for _, tab := range b.Jobs[0].Threads {
-			rings[tab.ID] = tab.Attention
-		}
-		return b.Jobs[0].Attention, rings
+	f.st.SetThreadAttention(ci.ID, 5)
+	f.st.SetThreadAttention(docs.ID, 6)
+	if tab, cards := rings(); !tab || !cards[ci.ID] || !cards[docs.ID] {
+		t.Fatalf("a ringing card rings its project's tab: tab %v cards %v", tab, cards)
 	}
-	if card, rings := tabs(); card || rings[first.ID] || rings[ci.ID] || rings[docs.ID] {
-		t.Fatalf("no rings yet: card %v tabs %v", card, rings)
+	if code := f.call(http.MethodPost, "/api/job/seen", on("multi", ci), nil); code != http.StatusOK {
+		t.Fatalf("seen: %d", code)
 	}
-
-	st.UpdateThreadFields(ci.ID, map[string]any{"attention_at": int64(5)})
-	st.UpdateThreadFields(docs.ID, map[string]any{"attention_at": int64(6)})
-	if card, rings := tabs(); !card || rings[first.ID] || !rings[ci.ID] || !rings[docs.ID] {
-		t.Fatalf("a ringing tab rings the card, working or not: card %v tabs %v", card, rings)
+	if tab, cards := rings(); !tab || cards[ci.ID] || !cards[docs.ID] {
+		t.Fatalf("seen takes only that card's ring; the tab rings while another does: tab %v cards %v", tab, cards)
 	}
-	if code := call("POST", "/api/job/seen", `{"slug":"multi","thread":`+jsonInt(ci.ID)+`}`, nil); code != http.StatusOK {
-		t.Fatalf("seen on a tab: %d", code)
+	if got := f.reload(ci); got.UpdatedAt != 100 {
+		t.Fatalf("looking at a card leaves its age: %+v", got)
 	}
-	if card, rings := tabs(); !card || rings[ci.ID] || !rings[docs.ID] {
-		t.Fatalf("seen takes only that tab's ring; the card rings while another does: card %v tabs %v", card, rings)
+	f.call(http.MethodPost, "/api/job/seen", on("multi", docs), nil)
+	if tab, cards := rings(); tab || cards[docs.ID] {
+		t.Fatalf("every card seen: tab %v cards %v", tab, cards)
 	}
-	call("POST", "/api/job/seen", `{"slug":"multi","thread":`+jsonInt(docs.ID)+`}`, nil)
-	if card, rings := tabs(); card || rings[docs.ID] {
-		t.Fatalf("every tab seen: card %v tabs %v", card, rings)
-	}
-
-	st.UpdateThreadFields(first.ID, map[string]any{"attention_at": int64(7)})
-	if card, rings := tabs(); !card || !rings[first.ID] {
-		t.Fatalf("the first tab rings: card %v tabs %v", card, rings)
-	}
-	if code := call("POST", "/api/job/seen", `{"slug":"multi"}`, nil); code != http.StatusOK {
-		t.Fatalf("seen on the first tab: %d", code)
-	}
-	if card, rings := tabs(); card || rings[first.ID] {
-		t.Fatalf("seen with no thread is the first tab's: card %v tabs %v", card, rings)
-	}
-
-	j, _ = st.GetJobBySlug("multi")
-	st.UpdateJobFields(j.ID, j.Rev, map[string]any{"attention_at": int64(8)})
-	call("POST", "/api/job/seen", `{"slug":"multi","thread":`+jsonInt(docs.ID)+`}`, nil)
-	if card, _ := tabs(); card {
-		t.Fatal("seen on any tab takes the card's own ring")
-	}
-	if code := call("POST", "/api/job/seen", `{"slug":"multi","thread":99}`, nil); code != http.StatusNotFound {
+	if code := f.call(http.MethodPost, "/api/job/seen", `{"slug":"multi","thread":99}`, nil); code != http.StatusNotFound {
 		t.Fatalf("seen on an unknown thread: %d", code)
 	}
-	if code := call("POST", "/api/job/seen", `{"slug":"nope"}`, nil); code != http.StatusNotFound {
-		t.Fatalf("seen on an unknown job: %d", code)
+	if code := f.call(http.MethodPost, "/api/job/seen", `{"slug":"multi"}`, nil); code != http.StatusBadRequest {
+		t.Fatalf("seen needs a thread: %d", code)
+	}
+	if code := f.call(http.MethodPost, "/api/job/seen", `{"slug":"nope","thread":1}`, nil); code != http.StatusNotFound {
+		t.Fatalf("seen on an unknown project: %d", code)
 	}
 }

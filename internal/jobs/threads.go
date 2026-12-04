@@ -1,14 +1,11 @@
 package jobs
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -18,10 +15,10 @@ import (
 	"driver/internal/util"
 )
 
-// threadKey names one tab for the daemon's bookkeeping: "<job id>/t<thread id>".
+// threadKey names one thread for the daemon's bookkeeping: "<job id>/t<thread id>".
 func threadKey(j *store.Job, t *store.Thread) string { return fmt.Sprintf("%d/t%d", j.ID, t.ID) }
 
-// ThreadSessionName is the tmux session a tab runs in: the one recorded,
+// ThreadSessionName is the tmux session a thread runs in: the one recorded,
 // else the fresh name.
 func ThreadSessionName(j *store.Job, t *store.Thread) string {
 	if t.Tmux != "" {
@@ -34,7 +31,7 @@ func freshThreadSession(j *store.Job, t *store.Thread) string {
 	return fmt.Sprintf("%s-t%d", FreshSessionName(j), t.ID)
 }
 
-// ThreadDir is where a tab's session.jsonl / status.json live: the
+// ThreadDir is where a thread's session.jsonl / status.json live: the
 // directory of its recorded session file, else <job dir>/t<id>.
 func (c Config) ThreadDir(j *store.Job, t *store.Thread) string {
 	if t.PiSession != "" {
@@ -63,61 +60,54 @@ func (s *Service) jobRoots(j *store.Job) []string {
 	return out
 }
 
-func (s *Service) FirstTab(j *store.Job) (*store.Thread, error) {
-	threads, err := s.OpenThreads(j)
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]int64, len(threads))
-	for i, t := range threads {
-		ids[i] = t.ID
-	}
-	for _, id := range s.TabOrder(j, ids) {
-		for _, t := range threads {
-			if t.ID == id {
-				return t, nil
-			}
-		}
-	}
-	return nil, store.ErrNotFound
+func Live(t *store.Thread) bool {
+	return !t.Archived() && (t.State == "ready" || t.State == "working" || t.State == "blocked")
 }
 
-func (s *Service) DefaultTab(j *store.Job) (*store.Thread, error) {
-	if t, err := s.FirstTab(j); err == nil || !errors.Is(err, store.ErrNotFound) {
-		return t, err
+// DisplayState maps a thread's stored state onto the column the board shows
+// it in: not started and open-but-unbriefed are both drafts.
+func DisplayState(t *store.Thread) string { return displayOf(t.State) }
+
+func displayOf(state string) string {
+	switch state {
+	case "working", "blocked", "done":
+		return state
 	}
-	if done := s.doneTabs(j); len(done) > 0 {
-		ids := make([]int64, len(done))
-		for i, t := range done {
-			ids[i] = t.ID
-		}
-		first := s.TabOrder(j, ids)[0]
-		for _, t := range done {
-			if t.ID == first {
-				return t, nil
-			}
-		}
-	}
-	if t := s.lastClosed(j); t != nil {
-		return t, nil
-	}
-	return nil, store.ErrNotFound
+	return "draft"
 }
 
-func (s *Service) liveTab(j *store.Job) bool {
-	threads, err := s.OpenThreads(j)
-	if err != nil || !s.Tmux.Available() {
-		return false
+// BoardColumn is the column a card sits in: the column of your own it was
+// parked in, else the one its state names.
+func BoardColumn(t *store.Thread) string {
+	if t.LaneID != 0 {
+		return store.LaneColumn(t.LaneID)
 	}
-	for _, t := range threads {
-		if sess := ThreadSessionName(j, t); s.Tmux.HasSession(sess) && !s.Tmux.PaneDead(sess) {
-			return true
-		}
-	}
-	return false
+	return DisplayState(t)
 }
 
-// MaxThreadNameLen bounds a thread's name (in runes): a tab.
+func stage(t *store.Thread) string {
+	switch t.State {
+	case "":
+		return "not started"
+	case "ready":
+		return "open, waiting for its first message"
+	}
+	return t.State
+}
+
+func openProject(j *store.Job) error {
+	if j.Closed() {
+		return Refuse("project %s is closed — reopen it first", j.Slug)
+	}
+	return nil
+}
+
+func (s *Service) liveSession(j *store.Job, t *store.Thread) bool {
+	sess := ThreadSessionName(j, t)
+	return s.Tmux.Available() && s.Tmux.HasSession(sess) && !s.Tmux.PaneDead(sess)
+}
+
+// MaxThreadNameLen bounds a thread's name (in runes): a card's title.
 const MaxThreadNameLen = 60
 
 // CleanThreadName normalises a thread's name as CleanName does; empty or
@@ -133,7 +123,7 @@ func CleanThreadName(s string) (string, error) {
 	return s, nil
 }
 
-// LookupThread finds thread id on j; a thread of another job is not found.
+// LookupThread finds thread id on j; a thread of another project is not found.
 func (s *Service) LookupThread(j *store.Job, id int64) (*store.Thread, error) {
 	t, err := s.Store.GetThread(id)
 	if err != nil {
@@ -145,59 +135,35 @@ func (s *Service) LookupThread(j *store.Job, id int64) (*store.Thread, error) {
 	return t, nil
 }
 
-// OpenThreads lists j's threads whose pi has not been closed.
-func (s *Service) OpenThreads(j *store.Job) ([]*store.Thread, error) {
-	all, err := s.Store.ListThreads(j.ID)
+func (s *Service) NewThread(j *store.Job, name, model string) (*store.Thread, error) {
+	if err := openProject(j); err != nil {
+		return nil, err
+	}
+	name, err := s.threadName(j, name)
 	if err != nil {
 		return nil, err
 	}
-	out := all[:0]
-	for _, t := range all {
-		if !t.Closed() {
-			out = append(out, t)
+	t, err := s.addThread(j, &store.Thread{Name: name, Model: strings.TrimSpace(model), State: "ready"}, nil, true)
+	if err != nil {
+		return nil, err
+	}
+	s.arrive(j, t, "draft")
+	return t, nil
+}
+
+func (s *Service) addThread(j *store.Job, t *store.Thread, from *store.Thread, launch bool) (*store.Thread, error) {
+	piBin := ""
+	if launch {
+		if j.Dir == "" || !util.IsDir(j.Dir) {
+			return nil, Refuse("dir %q is gone", j.Dir)
+		}
+		var err error
+		if piBin, err = s.resolveTools(); err != nil {
+			return nil, err
 		}
 	}
-	return out, nil
-}
-
-// OpenThread adds a thread to an open job: a copy of the conversation of
-// thread `from` (0 = the first tab) up to its finished work — a turn still
-// under way stays behind (pi.ForkSessionFinished) — with its own pi resumed
-// on it in a tmux session of its own. The thread keeps the job's column
-// until its pi reports.
-func (s *Service) OpenThread(j *store.Job, from int64, name string) (*store.Thread, error) {
-	name, err := CleanThreadName(name)
-	if err != nil {
-		return nil, err
-	}
-	if j.Archived() {
-		return nil, Refuse("job %s is archived", j.ArchivedName)
-	}
-	if j.State == "" || j.State == "done" {
-		return nil, Refuse("job %s is not open (%s) — a thread joins a running job", j.Slug, stage(j))
-	}
-	if j.Dir == "" || !util.IsDir(j.Dir) {
-		return nil, Refuse("dir %q is gone", j.Dir)
-	}
-	piBin, err := s.resolveTools()
-	if err != nil {
-		return nil, err
-	}
-	var ft *store.Thread
-	if from == 0 {
-		ft, err = s.FirstTab(j)
-	} else {
-		ft, err = s.LookupThread(j, from)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return s.addThread(j, ft.PiSession, name, pi.ForkSessionFinished, piBin, ft)
-}
-
-func (s *Service) addThread(j *store.Job, src, name string, copySession func(src, dst string, now time.Time) error, piBin string, from *store.Thread) (*store.Thread, error) {
 	root := s.jobRoots(j)[0]
-	t := &store.Thread{JobID: j.ID, Name: name}
+	t.JobID = j.ID
 	if from != nil {
 		t.OpenedFrom = from.ID
 	}
@@ -212,7 +178,7 @@ func (s *Service) addThread(j *store.Job, src, name string, copySession func(src
 		}
 		_ = os.RemoveAll(tdir)
 		if derr := s.Store.DeleteThread(t.ID); derr != nil {
-			log.Printf("thread %s/%s: %v; and the half-made thread could not be removed: %v", j.Slug, name, err, derr)
+			log.Printf("thread %s/%s: %v; and the half-made thread could not be removed: %v", j.Slug, t.Name, err, derr)
 		}
 		return nil, err
 	}
@@ -220,305 +186,200 @@ func (s *Service) addThread(j *store.Job, src, name string, copySession func(src
 		return undo(fmt.Errorf("mkdir %s: %w", tdir, err))
 	}
 	sessionFile := filepath.Join(tdir, "session.jsonl")
-	if fi, err := os.Stat(src); err == nil && fi.Mode().IsRegular() {
-		if err := copySession(src, sessionFile, time.Now()); err != nil {
-			return undo(err)
-		}
-		if from != nil {
+	fields := map[string]any{"pi_session": sessionFile}
+	if from != nil {
+		if fi, err := os.Stat(from.PiSession); err == nil && fi.Mode().IsRegular() {
+			if err := pi.ForkSessionFinished(from.PiSession, sessionFile, time.Now()); err != nil {
+				return undo(err)
+			}
 			if err := pi.AppendNote(sessionFile, pi.ForkType, forkNote(from, t, time.Now()), time.Now()); err != nil {
 				return undo(err)
 			}
 		}
 	}
-	if piBin == "" {
-		at, err := s.closeStamp(j)
-		if err == nil {
-			err = s.Store.UpdateThreadFields(t.ID, map[string]any{"pi_session": sessionFile, "closed_at": at})
+	if launch {
+		sess = freshThreadSession(j, t)
+		if err := s.clearStaleSession(sess); err != nil {
+			sess = ""
+			return undo(Refuse("%v", err))
 		}
-		if err != nil {
-			return undo(err)
+		cmd := s.Cfg.ThreadLaunchCommand(j, t, piBin, sessionFile)
+		if err := s.Tmux.NewSession(sess, j.Dir, fmt.Sprintf("%s-t%d", j.Slug, t.ID), j.Slug, cmd); err != nil {
+			return undo(Refuse("%v", err))
 		}
-		return s.Store.GetThread(t.ID)
+		fields["tmux"], fields["started_at"] = sess, time.Now().Unix()
 	}
-	sess = ThreadSessionName(j, t)
-	if err := s.clearStaleSession(sess); err != nil {
-		sess = ""
-		return undo(Refuse("%v", err))
-	}
-	cmd := s.Cfg.ThreadLaunchCommand(j, t, piBin, sessionFile)
-	if err := s.Tmux.NewSession(sess, j.Dir, fmt.Sprintf("%s-t%d", j.Slug, t.ID), j.Slug, cmd); err != nil {
-		return undo(Refuse("%v", err))
-	}
-	if err := s.Store.UpdateThreadFields(t.ID, map[string]any{"pi_session": sessionFile, "tmux": sess, "started_at": time.Now().Unix()}); err != nil {
+	if err := s.Store.UpdateThreadFields(t.ID, fields); err != nil {
 		return undo(err)
 	}
 	return s.Store.GetThread(t.ID)
 }
 
-// CloseThread ends a thread's pi (its tmux session is killed); the thread
-// and its conversation stay with the job.
-func (s *Service) CloseThread(j *store.Job, t *store.Thread) error {
-	if cur, err := s.Store.GetThread(t.ID); err != nil {
+// StartThread opens pi on a thread that is not started (one cancelled back
+// to a draft): a fresh conversation, the earlier one kept under a dated name.
+func (s *Service) StartThread(j *store.Job, t *store.Thread) error {
+	if err := openProject(j); err != nil {
 		return err
-	} else if cur.Closed() {
-		return Refuse("thread %q is already closed", t.Name)
 	}
-	if open, err := s.OpenThreads(j); err != nil {
+	if t.Archived() {
+		return Refuse("thread %q is archived", t.Name)
+	}
+	if t.State == "ready" {
+		return Refuse("thread %q is already open — brief it in its pane", t.Name)
+	}
+	if t.State != "" {
+		return Refuse("thread %q is not a draft (%s)", t.Name, stage(t))
+	}
+	if j.Dir == "" || !util.IsDir(j.Dir) {
+		return Refuse("dir %q is not an existing directory", j.Dir)
+	}
+	piBin, err := s.resolveTools()
+	if err != nil {
 		return err
-	} else if len(open) == 1 {
-		return Refuse("job %s has one tab left — it stays", j.Slug)
 	}
-	return s.closeTab(j, t)
-}
-
-func (s *Service) closeTab(j *store.Job, t *store.Thread) error {
-	if err := s.Tmux.KillSession(ThreadSessionName(j, t)); err != nil {
+	sess := freshThreadSession(j, t)
+	if err := s.clearStaleSession(sess); err != nil {
 		return Refuse("%v", err)
 	}
-	at, err := s.closeStamp(j)
-	if err != nil {
-		return err
+	tdir := s.Cfg.ThreadDir(j, t)
+	if err := os.MkdirAll(tdir, 0o755); err != nil {
+		return fmt.Errorf("mkdir %s: %w", tdir, err)
 	}
-	return s.Store.UpdateThreadFields(t.ID, map[string]any{"closed_at": at})
+	sessionFile := filepath.Join(tdir, "session.jsonl")
+	if _, err := os.Stat(sessionFile); err == nil {
+		_ = os.Rename(sessionFile, filepath.Join(tdir, fmt.Sprintf("session-%d.jsonl", time.Now().Unix())))
+	}
+	_ = os.Remove(filepath.Join(tdir, "status.json"))
+	cmd := s.Cfg.ThreadLaunchCommand(j, t, piBin, sessionFile)
+	if err := s.Tmux.NewSession(sess, j.Dir, fmt.Sprintf("%s-t%d", j.Slug, t.ID), j.Slug, cmd); err != nil {
+		_ = s.Tmux.KillSession(sess)
+		return Refuse("%v", err)
+	}
+	return s.Store.UpdateThreadFields(t.ID, map[string]any{
+		"tmux": sess, "pi_session": sessionFile, "started_at": time.Now().Unix(),
+		"state": "ready", "outcome": "", "finished_at": int64(0), "attention_at": int64(0),
+	})
 }
 
-func (s *Service) closeStamp(j *store.Job) (int64, error) {
-	all, err := s.Store.ListThreads(j.ID)
-	if err != nil {
-		return 0, err
+func (s *Service) SetThreadModel(t *store.Thread, model string) error {
+	if t.State != "" {
+		return Refuse("thread %q is %s — its model is set before it starts", t.Name, stage(t))
 	}
-	at := time.Now().Unix()
-	for _, t := range all {
-		if t.ClosedAt >= at {
-			at = t.ClosedAt + 1
-		}
-	}
-	return at, nil
+	return s.Store.UpdateThreadFields(t.ID, map[string]any{"model": strings.TrimSpace(model)})
 }
 
-func (s *Service) RestoreThread(j *store.Job) (*store.Thread, error) {
-	if j.Archived() {
-		return nil, Refuse("job %s is archived", j.ArchivedName)
-	}
-	if j.State == "" || j.State == "done" {
-		return nil, Refuse("job %s is not open (%s) — a thread joins a running job", j.Slug, stage(j))
-	}
-	last := s.lastClosed(j)
-	if last == nil {
-		return nil, Refuse("job %s has no closed tab to bring back", j.Slug)
-	}
-	if err := s.reopen(j, last); err != nil {
-		return nil, err
-	}
-	return s.Store.GetThread(last.ID)
-}
-
-func (s *Service) lastClosed(j *store.Job) *store.Thread {
-	all, err := s.Store.ListThreads(j.ID)
-	if err != nil {
-		return nil
-	}
-	var last *store.Thread
-	for _, t := range all {
-		if !t.Closed() {
-			continue
-		}
-		if last == nil || t.ClosedAt > last.ClosedAt || (t.ClosedAt == last.ClosedAt && t.ID > last.ID) {
-			last = t
-		}
-	}
-	return last
-}
-
-func (s *Service) reopen(j *store.Job, t *store.Thread) error {
-	if err := s.restartThread(j, t, false); err != nil {
-		return err
-	}
-	return s.Store.UpdateThreadFields(t.ID, map[string]any{"closed_at": int64(0), "attention_at": int64(0)})
-}
-
-func doneTabsKey(j *store.Job) string {
-	return "done-tabs:" + strconv.FormatInt(j.ID, 10)
-}
-
-func (s *Service) recordDoneTabs(j *store.Job) error {
-	threads, err := s.OpenThreads(j)
-	if err != nil {
-		return err
-	}
-	ids := make([]int64, 0, len(threads))
-	for _, t := range threads {
-		ids = append(ids, t.ID)
-	}
-	return s.setDoneTabs(j, ids)
-}
-
-func (s *Service) setDoneTabs(j *store.Job, ids []int64) error {
-	if len(ids) == 0 {
-		return s.Store.DeleteKV(doneTabsKey(j))
-	}
-	raw, err := json.Marshal(ids)
-	if err != nil {
-		return err
-	}
-	return s.Store.SetKV(doneTabsKey(j), string(raw))
-}
-
-func (s *Service) doneTabs(j *store.Job) []*store.Thread {
-	var ids []int64
-	if raw, err := s.Store.GetKV(doneTabsKey(j)); err == nil {
-		_ = json.Unmarshal([]byte(raw), &ids)
-	}
-	out := []*store.Thread{}
-	for _, id := range ids {
-		if t, err := s.LookupThread(j, id); err == nil && t.Closed() {
-			out = append(out, t)
-		}
-	}
-	return out
-}
-
-func (s *Service) workingTabs(j *store.Job) ([]*store.Thread, error) {
-	threads, err := s.OpenThreads(j)
-	if err != nil {
-		return nil, err
-	}
-	now := time.Now().Unix()
-	var out []*store.Thread
-	for _, t := range threads {
-		sess := ThreadSessionName(j, t)
-		live := s.Tmux.HasSession(sess) && !s.Tmux.PaneDead(sess)
-		if ObserveThread(j.State, t.StartedAt, live, s.Cfg.ReadThreadStatus(j, t), now).State == "working" {
-			out = append(out, t)
-		}
-	}
-	return out, nil
-}
-
-func tabOrderKey(j *store.Job) string {
-	return "tab-order:" + strconv.FormatInt(j.ID, 10)
-}
-
-func (s *Service) SetTabOrder(j *store.Job, ids []int64) error {
-	all, err := s.Store.ListThreads(j.ID)
-	if err != nil {
-		return err
-	}
-	known := map[int64]bool{}
-	for _, t := range all {
-		known[t.ID] = true
-	}
-	order := []int64{}
-	for _, id := range ids {
-		if known[id] {
-			known[id] = false
-			order = append(order, id)
-		}
-	}
-	raw, err := json.Marshal(order)
-	if err != nil {
-		return err
-	}
-	return s.Store.SetKV(tabOrderKey(j), string(raw))
-}
-
-func (s *Service) TabOrder(j *store.Job, tabs []int64) []int64 {
-	open := make(map[int64]bool, len(tabs))
-	for _, id := range tabs {
-		open[id] = true
-	}
-	out := make([]int64, 0, len(tabs))
-	for _, id := range s.placedTabs(j, tabs) {
-		if open[id] {
-			out = append(out, id)
-		}
-	}
-	return out
-}
-
-func (s *Service) placedTabs(j *store.Job, tabs []int64) []int64 {
-	var saved []int64
-	if raw, err := s.Store.GetKV(tabOrderKey(j)); err == nil {
-		_ = json.Unmarshal([]byte(raw), &saved)
-	}
-	seen := make(map[int64]bool, len(saved)+len(tabs))
-	out := make([]int64, 0, len(saved)+len(tabs))
-	for _, id := range append(saved, tabs...) {
-		if !seen[id] {
-			seen[id] = true
-			out = append(out, id)
-		}
-	}
-	return out
-}
-
-// StopThread sends Escape to the thread's pane.
+// StopThread sends Escape to the thread's pane; the next tick reads pi idle
+// and writes blocked.
 func (s *Service) StopThread(j *store.Job, t *store.Thread) error {
-	sess := ThreadSessionName(j, t)
-	if t.Closed() || !s.Tmux.HasSession(sess) || s.Tmux.PaneDead(sess) {
+	if !s.liveSession(j, t) {
 		return Refuse("thread %q has no live session", t.Name)
 	}
-	if err := s.Tmux.SendEscape(sess); err != nil {
+	if err := s.Tmux.SendEscape(ThreadSessionName(j, t)); err != nil {
 		return Refuse("%v", err)
 	}
 	return nil
 }
 
-func (s *Service) SetWork(t *store.Thread, op, raw string) (*store.Thread, error) {
-	issue, prs := t.IssueURL, append([]string(nil), t.PRURLs...)
-	link := LinkURL(raw)
-	if op != "show" && !(op == "issue" && strings.TrimSpace(raw) == "") && !ValidLinkURL(link) {
-		return nil, fmt.Errorf("%q is not an http(s) link: %w", util.OneLine(raw, 60), ErrBadInput)
+// DoneThread finishes a thread: its pi is closed and its card goes to DONE,
+// out of any column of your own it was parked in.
+func (s *Service) DoneThread(j *store.Job, t *store.Thread) error {
+	if t.Archived() {
+		return Refuse("thread %q is archived", t.Name)
 	}
-	switch op {
-	case "show":
-		return t, nil
-	case "issue":
-		issue = ""
-		if strings.TrimSpace(raw) != "" {
-			issue = link
-		}
-	case "add_pr":
-		if !slices.Contains(prs, link) {
-			prs = append(prs, link)
-		}
-	case "remove_pr":
-		i := slices.Index(prs, link)
-		if i < 0 {
-			return nil, Refuse("%s is not one of this tab's PRs", link)
-		}
-		prs = slices.Delete(prs, i, i+1)
-	default:
-		return nil, fmt.Errorf("op must be show, issue, add_pr or remove_pr: %w", ErrBadInput)
+	if t.State == "" || t.State == "done" {
+		return Refuse("thread %q is %s", t.Name, stage(t))
 	}
-	if err := s.Store.SetThreadWork(t.ID, issue, prs); err != nil {
-		return nil, err
-	}
-	return s.Store.GetThread(t.ID)
-}
-
-// RenameThread gives the thread a new name (its tab).
-func (s *Service) RenameThread(j *store.Job, t *store.Thread, name string) error {
-	name, err := CleanThreadName(name)
-	if err != nil {
+	if err := s.killSession(j, t); err != nil {
 		return err
 	}
-	return s.Store.UpdateThreadFields(t.ID, map[string]any{"name": name})
+	if err := s.Store.UpdateThreadFields(t.ID, map[string]any{
+		"state": "done", "attention_at": int64(0), "outcome": "accepted", "finished_at": time.Now().Unix(), "lane_id": int64(0),
+	}); err != nil {
+		return err
+	}
+	s.arrive(j, t, "done")
+	return nil
 }
 
-// RetryThread is Retry for a thread whose pi gave up or died.
+func (s *Service) arrive(j *store.Job, t *store.Thread, column string) {
+	if _, err := s.Store.AppendCard(j.ID, column, t.ID); err != nil {
+		log.Printf("%s · %s: board order: %v", j.Slug, t.Name, err)
+	}
+}
+
+// KillThread cancels a thread: its pi is closed and it goes back to not
+// started. Its conversation stays on disk; a later start begins a fresh one.
+func (s *Service) KillThread(j *store.Job, t *store.Thread) error {
+	if t.Archived() {
+		return Refuse("thread %q is archived", t.Name)
+	}
+	if t.State == "" {
+		return Refuse("thread %q is not started", t.Name)
+	}
+	if err := s.killSession(j, t); err != nil {
+		return err
+	}
+	if err := s.Store.UpdateThreadFields(t.ID, map[string]any{
+		"state": "", "attention_at": int64(0), "tmux": "", "started_at": int64(0), "finished_at": int64(0), "outcome": "",
+	}); err != nil {
+		return err
+	}
+	s.arrive(j, t, "draft")
+	return nil
+}
+
+func (s *Service) killSession(j *store.Job, t *store.Thread) error {
+	sess := ThreadSessionName(j, t)
+	if s.Tmux.Available() && s.Tmux.HasSession(sess) {
+		if err := s.Tmux.KillSession(sess); err != nil {
+			return Refuse("%v", err)
+		}
+	}
+	return nil
+}
+
+// ReactivateThread starts a done thread's pi again on its conversation, at
+// its prompt; the card arrives last in WORKING.
+func (s *Service) ReactivateThread(j *store.Job, t *store.Thread) error {
+	if err := openProject(j); err != nil {
+		return err
+	}
+	if t.Archived() {
+		return Refuse("thread %q is archived — unarchive it first", t.Name)
+	}
+	if t.State != "done" {
+		return Refuse("thread %q is not done (%s)", t.Name, stage(t))
+	}
+	if err := s.restartThread(j, t, false); err != nil {
+		return err
+	}
+	if err := s.Store.UpdateThreadFields(t.ID, map[string]any{
+		"state": "working", "outcome": "", "finished_at": int64(0), "attention_at": int64(0),
+	}); err != nil {
+		return fmt.Errorf("thread %q is up but the state write failed: %w", t.Name, err)
+	}
+	s.arrive(j, t, "working")
+	return nil
+}
+
+// RetryThread is for a waiting thread that did not stop for the operator:
+// pi up on a failed turn is told to continue; a pi that exited is started
+// again on its conversation, continuing the turn it died in.
 func (s *Service) RetryThread(j *store.Job, t *store.Thread) error {
-	if t.Closed() {
-		return Refuse("thread %q is closed", t.Name)
+	if err := openProject(j); err != nil {
+		return err
+	}
+	if !Live(t) {
+		return Refuse("thread %q is %s", t.Name, stage(t))
 	}
 	sess := ThreadSessionName(j, t)
-	live := s.Tmux.HasSession(sess) && !s.Tmux.PaneDead(sess)
+	live := s.liveSession(j, t)
 	st := s.Cfg.ReadThreadStatus(j, t)
 	conv, err := pi.ReadConversation(t.PiSession)
 	if err != nil {
 		return err
 	}
-	if ObserveThread(j.State, t.StartedAt, live, st, time.Now().Unix()).State != "blocked" {
+	if ObserveThread(t.State, t.StartedAt, live, st, time.Now().Unix()).State != "blocked" {
 		return Refuse("thread %q is not waiting", t.Name)
 	}
 	switch planRetry(live, st, conv) {
@@ -533,26 +394,14 @@ func (s *Service) RetryThread(j *store.Job, t *store.Thread) error {
 		if err := s.restartThread(j, t, true); err != nil {
 			return err
 		}
-		return s.resumed(j)
-	}
-	return Refuse("thread %q has nothing to retry: its pi is up and its last turn did not fail", t.Name)
-}
-
-func (s *Service) resumed(j *store.Job) error {
-	cur, err := s.Store.GetJobByID(j.ID)
-	if err != nil {
-		return err
-	}
-	if cur.State != "blocked" {
+		moved, err := s.Store.MoveThreadState(t.ID, "blocked", "working", map[string]any{"attention_at": int64(0)})
+		if err != nil || !moved {
+			return err
+		}
+		s.arrive(j, t, "working")
 		return nil
 	}
-	if _, err := s.Store.UpdateJobFields(cur.ID, cur.Rev, map[string]any{"state": "working", "attention_at": int64(0)}); err != nil {
-		return mapStoreErr(err)
-	}
-	if _, err := s.Store.AppendToColumn("working", cur.ID); err != nil {
-		log.Printf("retry %s: board order: %v", cur.Slug, err)
-	}
-	return nil
+	return Refuse("thread %q has nothing to retry: its pi is up and its last turn did not fail", t.Name)
 }
 
 func (s *Service) restartThread(j *store.Job, t *store.Thread, resume bool) error {
@@ -563,10 +412,8 @@ func (s *Service) restartThread(j *store.Job, t *store.Thread, resume bool) erro
 	if err != nil {
 		return err
 	}
-	if old := ThreadSessionName(j, t); s.Tmux.HasSession(old) {
-		if err := s.Tmux.KillSession(old); err != nil {
-			return Refuse("%v", err)
-		}
+	if err := s.killSession(j, t); err != nil {
+		return err
 	}
 	sess := freshThreadSession(j, t)
 	if err := s.clearStaleSession(sess); err != nil {
@@ -593,43 +440,143 @@ func (s *Service) restartThread(j *store.Job, t *store.Thread, resume bool) erro
 	return s.Store.UpdateThreadFields(t.ID, map[string]any{"tmux": sess, "pi_session": sessionFile, "started_at": time.Now().Unix()})
 }
 
-// closeThreads ends every open thread of j (DONE); their rows stay.
-func (s *Service) closeThreads(j *store.Job) error {
-	threads, err := s.OpenThreads(j)
-	if err != nil {
+// ArchiveThread moves a done thread into its board's archive drawer.
+func (s *Service) ArchiveThread(j *store.Job, t *store.Thread) error {
+	if t.Archived() {
+		return Refuse("thread %q is already archived", t.Name)
+	}
+	if t.State != "done" {
+		return Refuse("thread %q is not done (%s)", t.Name, stage(t))
+	}
+	if s.liveSession(j, t) {
+		return Refuse("thread %q still has a live tmux session", t.Name)
+	}
+	_ = s.killSession(j, t)
+	if err := s.Store.UpdateThreadFields(t.ID, map[string]any{"archived_at": time.Now().Unix()}); err != nil {
 		return err
 	}
-	for _, t := range threads {
-		if err := s.closeTab(j, t); err != nil {
-			return err
-		}
+	return s.Store.RemoveCard(j.ID, t.ID)
+}
+
+// UnarchiveThread puts an archived thread back in DONE.
+func (s *Service) UnarchiveThread(j *store.Job, t *store.Thread) error {
+	if !t.Archived() {
+		return Refuse("thread %q is not archived", t.Name)
+	}
+	if err := s.Store.UpdateThreadFields(t.ID, map[string]any{"archived_at": int64(0)}); err != nil {
+		return err
+	}
+	s.arrive(j, t, BoardColumn(t))
+	return nil
+}
+
+// DeleteThread removes an archived thread for good, its own dir included. A
+// thread that lived in its project's own dir leaves that dir in place: the
+// other threads' dirs sit under it.
+func (s *Service) DeleteThread(j *store.Job, t *store.Thread) error {
+	if !t.Archived() {
+		return Refuse("thread %q is not archived", t.Name)
+	}
+	if s.liveSession(j, t) {
+		return Refuse("thread %q still has a live tmux session", t.Name)
+	}
+	dir := s.Cfg.ThreadDir(j, t)
+	if err := s.Store.DeleteThread(t.ID); err != nil {
+		return err
+	}
+	if threadDirRe.MatchString(filepath.Base(dir)) && strings.HasPrefix(dir, s.Cfg.JobsDir()+string(filepath.Separator)) {
+		_ = os.RemoveAll(dir)
 	}
 	return nil
 }
 
-// dropThreads ends and forgets every thread of j (cancel): the job starts
-// over, and so does its thread list. Their dirs stay with the job dir.
-func (s *Service) dropThreads(j *store.Job) error {
-	threads, err := s.Store.ListThreads(j.ID)
+const archiveAfter = 24 * 60 * 60
+
+func (s *Service) ArchiveStale(now int64) ([]string, error) {
+	projects, err := s.Store.ListJobs()
+	if err != nil {
+		return nil, err
+	}
+	var archived []string
+	for _, j := range projects {
+		if j.Closed() {
+			continue
+		}
+		threads, err := s.Store.ListThreads(j.ID)
+		if err != nil {
+			return archived, err
+		}
+		for _, t := range threads {
+			if t.State != "done" || t.Archived() || t.LaneID != 0 || now-t.UpdatedAt < archiveAfter {
+				continue
+			}
+			if err := s.ArchiveThread(j, t); err != nil {
+				if IsRefusal(err) {
+					continue
+				}
+				return archived, fmt.Errorf("%s · %s: archive: %w", j.Slug, t.Name, err)
+			}
+			archived = append(archived, j.Slug+" · "+t.Name)
+		}
+	}
+	return archived, nil
+}
+
+// RenameThread gives the thread a new name (its card's title).
+func (s *Service) RenameThread(j *store.Job, t *store.Thread, name string) error {
+	name, err := CleanThreadName(name)
 	if err != nil {
 		return err
 	}
-	for _, t := range threads {
-		if !t.Closed() {
-			if err := s.Tmux.KillSession(ThreadSessionName(j, t)); err != nil {
-				return Refuse("%v", err)
-			}
-		}
-	}
-	_ = s.Store.DeleteKV(tabOrderKey(j))
-	_ = s.Store.DeleteKV(doneTabsKey(j))
-	return s.Store.DeleteThreads(j.ID)
+	return s.Store.UpdateThreadFields(t.ID, map[string]any{"name": name})
 }
 
-// renameThreadSessions moves every live thread session to the job's new
+// MarkSeen takes the ring off the card the operator is looking at. A ring
+// that is not there is left untouched.
+func (s *Service) MarkSeen(j *store.Job, t *store.Thread) error {
+	if t.AttentionAt == 0 {
+		return nil
+	}
+	return s.Store.SetThreadAttention(t.ID, 0)
+}
+
+func (s *Service) SetWork(t *store.Thread, op, raw string) (*store.Thread, error) {
+	issue, prs := t.IssueURL, append([]string(nil), t.PRURLs...)
+	link := LinkURL(raw)
+	if op != "show" && !(op == "issue" && strings.TrimSpace(raw) == "") && !ValidLinkURL(link) {
+		return nil, fmt.Errorf("%q is not an http(s) link: %w", util.OneLine(raw, 60), ErrBadInput)
+	}
+	switch op {
+	case "show":
+		return t, nil
+	case "issue":
+		issue = ""
+		if strings.TrimSpace(raw) != "" {
+			issue = link
+		}
+	case "add_pr":
+		if !slices.Contains(prs, link) {
+			prs = append(prs, link)
+		}
+	case "remove_pr":
+		i := slices.Index(prs, link)
+		if i < 0 {
+			return nil, Refuse("%s is not one of this thread's PRs", link)
+		}
+		prs = slices.Delete(prs, i, i+1)
+	default:
+		return nil, fmt.Errorf("op must be show, issue, add_pr or remove_pr: %w", ErrBadInput)
+	}
+	if err := s.Store.SetThreadWork(t.ID, issue, prs); err != nil {
+		return nil, err
+	}
+	return s.Store.GetThread(t.ID)
+}
+
+// renameThreadSessions moves every live thread session to the project's new
 // slug (Rename).
 func (s *Service) renameThreadSessions(old, renamed *store.Job) error {
-	threads, err := s.OpenThreads(renamed)
+	threads, err := s.Store.ListThreads(renamed.ID)
 	if err != nil {
 		return err
 	}
@@ -648,7 +595,7 @@ func (s *Service) renameThreadSessions(old, renamed *store.Job) error {
 	return nil
 }
 
-// LookupThreadDir resolves a DRIVER_JOB_DIR to its job and tab.
+// LookupThreadDir resolves a DRIVER_JOB_DIR to its project and thread.
 func (s *Service) LookupThreadDir(dir string) (*store.Job, *store.Thread, error) {
 	all, err := s.Store.ListJobs()
 	if err != nil {
