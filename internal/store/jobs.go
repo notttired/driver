@@ -30,10 +30,15 @@ type Job struct {
 	Rev          int64
 	AttentionAt  int64 // turned blocked on its own at this time and not opened since; 0 = no ring
 	LaneID       int64 // the lane the board shows it in; 0 = the column its state names
+	Label        string
+	Position     int64
+	ClosedAt     int64
 }
 
 // Archived reports whether the job sits in the archive drawer.
 func (j *Job) Archived() bool { return j.ArchivedAt != 0 }
+
+func (j *Job) Closed() bool { return j.ClosedAt != 0 }
 
 // DisplayName is what the board calls the job: the name the operator typed,
 // or the slug when none was recorded.
@@ -45,7 +50,7 @@ func (j *Job) DisplayName() string {
 }
 
 const jobColumns = `id, slug, name, dir, model, color, spec, notes, state, outcome,
-	started_at, finished_at, created_at, updated_at, archived_at, archived_name, rev, attention_at, lane_id`
+	started_at, finished_at, created_at, updated_at, archived_at, archived_name, rev, attention_at, lane_id, label, position, closed_at`
 
 func scanJob(row interface{ Scan(...any) error }) (*Job, error) {
 	var j Job
@@ -53,7 +58,7 @@ func scanJob(row interface{ Scan(...any) error }) (*Job, error) {
 	var archivedName sql.NullString
 	err := row.Scan(&j.ID, &j.Slug, &j.Name, &j.Dir, &j.Model, &j.Color, &j.Spec, &j.Notes, &j.State, &j.Outcome,
 		&j.StartedAt, &j.FinishedAt, &j.CreatedAt, &j.UpdatedAt,
-		&archivedAt, &archivedName, &j.Rev, &j.AttentionAt, &j.LaneID)
+		&archivedAt, &archivedName, &j.Rev, &j.AttentionAt, &j.LaneID, &j.Label, &j.Position, &j.ClosedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -162,6 +167,7 @@ var jobFieldColumns = map[string]bool{
 	"slug": true, "name": true, "dir": true, "model": true, "color": true, "spec": true, "notes": true,
 	"state": true, "outcome": true,
 	"started_at": true, "finished_at": true, "attention_at": true, "lane_id": true,
+	"label": true, "position": true, "closed_at": true,
 }
 
 // SetAttention writes attention_at for the active job id without the rev

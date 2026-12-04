@@ -218,6 +218,28 @@ usage, accounts, self-update) is left out on purpose.
   asking and its source (`self`), so the rules open with "You are thread
   X, opened from thread Y" and add the ownership rule. A job fork's tabs
   get no note: they carry on as the tabs they copy.
+- Projects (2026-12-02, being built on the `projects` branch; the plan and
+  its settled decisions are issue #10). Jobs had grown into long-lived
+  projects with many threads each, so the threads are what need a board:
+  each project becomes a tab across the top with a board of its own, and
+  each card on it is one thread. Storage first (v17, `moveToProjects`): a
+  thread carries what a card needs — `state`, `outcome`, `finished_at`,
+  `archived_at`, `lane_id`, `model`, `color`, `updated_at` (every write
+  stamps it but the ring's, `SetThreadAttention`; the tick's state write
+  is a compare-and-set on the state it read, `MoveThreadState`, as the
+  job's was gated on `rev`) — and a project (still a `jobs` row) a
+  `label`, a `position` in the tab row and `closed_at`. Columns of your
+  own belong to a project (`lanes.job_id`), as do the column order (kv
+  `board-columns:<job id>`) and the order of cards in a column
+  (`card_order`). The move turns each active job into an open project (a
+  done one into a closed project whose tabs DONE closed come back when it
+  is reopened; an archived one is left as it is and listed nowhere), each
+  open tab into a card in the column its job's state names, in tab order,
+  each closed tab into an archived card, and a job parked in a lane into a
+  project labelled with the lane's name; every project gets a copy of the
+  lanes and of the column order, and the tabs follow the board as it
+  read, column by column. Until the daemon moves over it reads what it
+  read before.
 - Links are a tab's work (2026-11-30). The links panel gathered every URL
   in the conversation, plus what was added by hand or picked from the
   browser's tabs, pinned and polled with `gh`: a long list, mostly noise,
@@ -516,7 +538,7 @@ rings ("Tab rings" above). v14 moved each job's first pi into `threads`
 v14 keeps the job dir itself), which is the `DRIVER_JOB_DIR` its pi runs
 with; `LookupThreadDir` resolves it to its job and tab. v15 added
 `threads.opened_from`, the tab a thread was opened from ("A new thread has
-context, not a job" above; 0 = none).
+context, not a job" above; 0 = none). v17 added what a card and a project need ("Projects" above).
 
 `board_order("column", position, job_id)` holds the manual order per column
 exactly as kraken's does; the board emits each column's jobs in that order,

@@ -122,3 +122,88 @@ func ApplyColumnOrder(members []int64, stored []int64) []int64 {
 	out = append(out, unlisted...)
 	return append(out, listed...)
 }
+
+func (s *Store) CardOrder(jobID int64) (map[string][]int64, error) {
+	rows, err := s.db.Query(`SELECT "column", thread_id FROM card_order WHERE job_id = ? ORDER BY "column", position`, jobID)
+	if err != nil {
+		return nil, fmt.Errorf("card order of %d: %w", jobID, err)
+	}
+	defer rows.Close()
+	out := map[string][]int64{}
+	for rows.Next() {
+		var col string
+		var id int64
+		if err := rows.Scan(&col, &id); err != nil {
+			return nil, fmt.Errorf("card order of %d: %w", jobID, err)
+		}
+		out[col] = append(out[col], id)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SetCardColumn(jobID int64, column string, ids []int64) error {
+	seen := make(map[int64]bool, len(ids))
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("set card column %s: %w", column, err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM card_order WHERE job_id = ? AND "column" = ?`, jobID, column); err != nil {
+		return fmt.Errorf("set card column %s: %w", column, err)
+	}
+	position := 0
+	for _, id := range ids {
+		if id == 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if _, err := tx.Exec(`DELETE FROM card_order WHERE thread_id = ?`, id); err != nil {
+			return fmt.Errorf("set card column %s: %w", column, err)
+		}
+		if _, err := tx.Exec(`INSERT INTO card_order (job_id, "column", position, thread_id) VALUES (?, ?, ?, ?)`, jobID, column, position, id); err != nil {
+			return fmt.Errorf("set card column %s: %w", column, err)
+		}
+		position++
+	}
+	return tx.Commit()
+}
+
+func (s *Store) AppendCard(jobID int64, column string, threadID int64) (bool, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, fmt.Errorf("append card to %s: %w", column, err)
+	}
+	defer tx.Rollback()
+	var listed int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM card_order WHERE job_id = ? AND "column" = ? AND thread_id = ?`, jobID, column, threadID).Scan(&listed); err != nil {
+		return false, fmt.Errorf("append card to %s: %w", column, err)
+	}
+	if listed > 0 {
+		return false, nil
+	}
+	var lane int64
+	if err := tx.QueryRow(`SELECT lane_id FROM threads WHERE id = ?`, threadID).Scan(&lane); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("append card to %s: %w", column, err)
+	}
+	if lane != 0 && column != LaneColumn(lane) {
+		return false, nil
+	}
+	if _, err := tx.Exec(`DELETE FROM card_order WHERE thread_id = ?`, threadID); err != nil {
+		return false, fmt.Errorf("append card to %s: %w", column, err)
+	}
+	if _, err := tx.Exec(`INSERT INTO card_order (job_id, "column", position, thread_id)
+		SELECT ?, ?, COALESCE(MAX(position), -1) + 1, ? FROM card_order WHERE job_id = ? AND "column" = ?`, jobID, column, threadID, jobID, column); err != nil {
+		return false, fmt.Errorf("append card to %s: %w", column, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("append card to %s: %w", column, err)
+	}
+	return true, nil
+}
+
+func (s *Store) RemoveCard(jobID, threadID int64) error {
+	if _, err := s.db.Exec(`DELETE FROM card_order WHERE job_id = ? AND thread_id = ?`, jobID, threadID); err != nil {
+		return fmt.Errorf("remove card %d: %w", threadID, err)
+	}
+	return nil
+}

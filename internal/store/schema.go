@@ -13,7 +13,7 @@ import (
 var migrations = []migration{
 	sqlStep(schemaV1), sqlStep(schemaV2), sqlStep(schemaV3), sqlStep(schemaV4), sqlStep(schemaV5), sqlStep(schemaV6), sqlStep(schemaV7),
 	sqlStep(schemaV8), sqlStep(schemaV9), sqlStep(schemaV10), sqlStep(schemaV11), sqlStep(schemaV12), sqlStep(schemaV13), moveFirstPis, sqlStep(schemaV15),
-	sqlStep(schemaV16),
+	sqlStep(schemaV16), moveToProjects,
 }
 
 type migration func(*sql.Tx) error
@@ -424,4 +424,275 @@ func swapID(ids []int64, from, to int64) []int64 {
 		out = append([]int64{to}, out...)
 	}
 	return out
+}
+
+const schemaV17 = `
+ALTER TABLE threads ADD COLUMN state TEXT NOT NULL DEFAULT '';
+ALTER TABLE threads ADD COLUMN outcome TEXT NOT NULL DEFAULT '';
+ALTER TABLE threads ADD COLUMN finished_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE threads ADD COLUMN archived_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE threads ADD COLUMN lane_id INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE threads ADD COLUMN model TEXT NOT NULL DEFAULT '';
+ALTER TABLE threads ADD COLUMN color TEXT NOT NULL DEFAULT '';
+ALTER TABLE threads ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE jobs ADD COLUMN label TEXT NOT NULL DEFAULT '';
+ALTER TABLE jobs ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE jobs ADD COLUMN closed_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE lanes ADD COLUMN job_id INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE card_order (
+	job_id    INTEGER NOT NULL,
+	"column"  TEXT NOT NULL,
+	position  INTEGER NOT NULL,
+	thread_id INTEGER NOT NULL,
+	PRIMARY KEY (job_id, "column", position)
+);
+CREATE INDEX card_order_thread ON card_order(thread_id);
+`
+
+type oldJob struct {
+	id, lane, finished, updated int64
+	slug, state                 string
+}
+
+func (j oldJob) column() string {
+	switch {
+	case j.lane != 0:
+		return LaneColumn(j.lane)
+	case j.state == "working", j.state == "blocked", j.state == "done":
+		return j.state
+	}
+	return "draft"
+}
+
+func moveToProjects(tx *sql.Tx) error {
+	if _, err := tx.Exec(schemaV17); err != nil {
+		return err
+	}
+	lanes, err := oldLanes(tx)
+	if err != nil {
+		return err
+	}
+	columns, hasColumns, err := kvStrings(tx, "board-columns")
+	if err != nil {
+		return err
+	}
+	jobs, err := oldJobs(tx, columns, lanes)
+	if err != nil {
+		return err
+	}
+	at := now()
+	for position, j := range jobs {
+		label := ""
+		clones := map[string]string{}
+		for _, l := range lanes {
+			if l.ID == j.lane {
+				label = l.Name
+			}
+			res, err := tx.Exec(`INSERT INTO lanes (name, position, created_at, job_id) VALUES (?, ?, ?, ?)`, l.Name, l.Position, at, j.id)
+			if err != nil {
+				return err
+			}
+			id, err := res.LastInsertId()
+			if err != nil {
+				return err
+			}
+			clones[LaneColumn(l.ID)] = LaneColumn(id)
+		}
+		closed := int64(0)
+		if j.state == "done" {
+			closed = max(j.finished, 1)
+		}
+		if _, err := tx.Exec(`UPDATE jobs SET label = ?, position = ?, closed_at = ? WHERE id = ?`, label, position, closed, j.id); err != nil {
+			return err
+		}
+		if hasColumns {
+			own := make([]string, 0, len(columns))
+			for _, c := range columns {
+				if clone, ok := clones[c]; ok {
+					c = clone
+				}
+				own = append(own, c)
+			}
+			raw, err := json.Marshal(own)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`INSERT INTO kv (key, value) VALUES (?, ?)`, "board-columns:"+strconv.FormatInt(j.id, 10), string(raw)); err != nil {
+				return err
+			}
+		}
+		if err := moveTabs(tx, j); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func moveTabs(tx *sql.Tx, j oldJob) error {
+	type tab struct{ id, closed int64 }
+	rows, err := tx.Query(`SELECT id, closed_at FROM threads WHERE job_id = ? ORDER BY id`, j.id)
+	if err != nil {
+		return err
+	}
+	var tabs []tab
+	for rows.Next() {
+		var t tab
+		if err := rows.Scan(&t.id, &t.closed); err != nil {
+			rows.Close()
+			return err
+		}
+		tabs = append(tabs, t)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	job := strconv.FormatInt(j.id, 10)
+	kept := map[int64]bool{}
+	state := j.state
+	switch j.state {
+	case "ready", "working", "blocked", "":
+		for _, t := range tabs {
+			kept[t.id] = t.closed == 0
+		}
+	case "done":
+		state = "blocked"
+		reopen, _, err := kvIDs(tx, "done-tabs:"+job)
+		if err != nil {
+			return err
+		}
+		if len(reopen) == 0 {
+			var last tab
+			for _, t := range tabs {
+				if t.closed >= last.closed {
+					last = t
+				}
+			}
+			reopen = []int64{last.id}
+		}
+		for _, id := range reopen {
+			kept[id] = true
+		}
+	}
+	saved, _, err := kvIDs(tx, "tab-order:"+job)
+	if err != nil {
+		return err
+	}
+	ids := make([]int64, 0, len(tabs))
+	for _, t := range tabs {
+		ids = append(ids, t.id)
+	}
+	column := oldJob{state: state}.column()
+	position := 0
+	for _, id := range ApplyColumnOrder(ids, saved) {
+		if !kept[id] {
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE threads SET state = ?, updated_at = ? WHERE id = ?`, state, j.updated, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO card_order (job_id, "column", position, thread_id) VALUES (?, ?, ?, ?)`, j.id, column, position, id); err != nil {
+			return err
+		}
+		position++
+	}
+	for _, t := range tabs {
+		if kept[t.id] {
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE threads SET state = 'done', finished_at = ?, archived_at = ?, updated_at = ? WHERE id = ?`, t.closed, max(t.closed, 1), t.closed, t.id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func oldLanes(tx *sql.Tx) ([]Lane, error) {
+	rows, err := tx.Query(`SELECT id, name, position FROM lanes ORDER BY position, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Lane
+	for rows.Next() {
+		var l Lane
+		if err := rows.Scan(&l.ID, &l.Name, &l.Position); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+func oldJobs(tx *sql.Tx, columns []string, lanes []Lane) ([]oldJob, error) {
+	rows, err := tx.Query(`SELECT id, slug, state, lane_id, finished_at, updated_at FROM jobs WHERE archived_at IS NULL ORDER BY slug`)
+	if err != nil {
+		return nil, err
+	}
+	byID := map[int64]oldJob{}
+	members := map[string][]int64{}
+	for rows.Next() {
+		var j oldJob
+		if err := rows.Scan(&j.id, &j.slug, &j.state, &j.lane, &j.finished, &j.updated); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		byID[j.id] = j
+		members[j.column()] = append(members[j.column()], j.id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	order := map[string][]int64{}
+	rows, err = tx.Query(`SELECT "column", job_id FROM board_order ORDER BY "column", position`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var col string
+		var id int64
+		if err := rows.Scan(&col, &id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		order[col] = append(order[col], id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	all := append([]string{}, columns...)
+	for _, c := range []string{"draft", "working", "blocked", "done"} {
+		all = append(all, c)
+	}
+	for _, l := range lanes {
+		all = append(all, LaneColumn(l.ID))
+	}
+	var out []oldJob
+	seen := map[string]bool{}
+	for _, c := range all {
+		if seen[c] {
+			continue
+		}
+		seen[c] = true
+		for _, id := range ApplyColumnOrder(members[c], order[c]) {
+			out = append(out, byID[id])
+		}
+	}
+	return out, nil
+}
+
+func kvStrings(tx *sql.Tx, key string) ([]string, bool, error) {
+	var raw string
+	err := tx.QueryRow(`SELECT value FROM kv WHERE key = ?`, key).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	var out []string
+	_ = json.Unmarshal([]byte(raw), &out)
+	return out, true, nil
 }

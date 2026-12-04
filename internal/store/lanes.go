@@ -14,6 +14,7 @@ type Lane struct {
 	ID       int64
 	Name     string
 	Position int64
+	JobID    int64
 }
 
 const laneColumnPrefix = "lane:"
@@ -62,7 +63,7 @@ func (s *Store) ListLanes() ([]*Lane, error) {
 
 func (s *Store) GetLane(id int64) (*Lane, error) {
 	var l Lane
-	err := s.db.QueryRow(`SELECT id, name, position FROM lanes WHERE id = ?`, id).Scan(&l.ID, &l.Name, &l.Position)
+	err := s.db.QueryRow(`SELECT id, name, position, job_id FROM lanes WHERE id = ?`, id).Scan(&l.ID, &l.Name, &l.Position, &l.JobID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("lane %d: %w", id, ErrNotFound)
 	}
@@ -73,6 +74,36 @@ func (s *Store) GetLane(id int64) (*Lane, error) {
 }
 
 // AddLane appends a lane after the existing ones.
+func (s *Store) ListLanesOf(jobID int64) ([]*Lane, error) {
+	rows, err := s.db.Query(`SELECT id, name, position, job_id FROM lanes WHERE job_id = ? ORDER BY position, id`, jobID)
+	if err != nil {
+		return nil, fmt.Errorf("list lanes of %d: %w", jobID, err)
+	}
+	defer rows.Close()
+	out := []*Lane{}
+	for rows.Next() {
+		var l Lane
+		if err := rows.Scan(&l.ID, &l.Name, &l.Position, &l.JobID); err != nil {
+			return nil, fmt.Errorf("list lanes of %d: %w", jobID, err)
+		}
+		out = append(out, &l)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) AddLaneTo(jobID int64, name string) (*Lane, error) {
+	res, err := s.db.Exec(`INSERT INTO lanes (name, position, created_at, job_id)
+		SELECT ?, COALESCE(MAX(position), -1) + 1, ?, ? FROM lanes WHERE job_id = ?`, name, now(), jobID, jobID)
+	if err != nil {
+		return nil, fmt.Errorf("add lane %s: %w", name, err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return nil, fmt.Errorf("add lane %s: %w", name, err)
+	}
+	return s.GetLane(id)
+}
+
 func (s *Store) AddLane(name string) (*Lane, error) {
 	res, err := s.db.Exec(`INSERT INTO lanes (name, position, created_at)
 		SELECT ?, COALESCE(MAX(position), -1) + 1, ? FROM lanes`, name, now())

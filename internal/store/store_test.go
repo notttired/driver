@@ -714,3 +714,218 @@ func TestMigrateV14(t *testing.T) {
 		t.Fatalf("%d jobs still carry a pi", leftover)
 	}
 }
+
+func openAt(t *testing.T, version int, stmts ...string) *Store {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for v := 0; v < version; v++ {
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := migrations[v](tx); err != nil {
+			t.Fatalf("schema v%d: %v", v+1, err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, stmt := range append([]string{fmt.Sprintf(`PRAGMA user_version = %d`, version)}, stmts...) {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	db.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func TestMigrateV17(t *testing.T) {
+	s := openAt(t, 16,
+		`INSERT INTO jobs (id, slug, name, state, model, color, notes, lane_id, started_at, finished_at, updated_at) VALUES
+			(1, 'open', 'Open', 'working', 'm', 'red', 'n', 0, 100, 0, 180),
+			(2, 'parked', '', 'blocked', '', '', '', 5, 200, 0, 280),
+			(3, 'shut', 'Shut', 'done', '', '', '', 0, 300, 350, 350),
+			(4, 'gone', '', 'done', '', '', '', 0, 400, 450, 450),
+			(5, 'draft', '', '', '', '', '', 0, 0, 0, 500)`,
+		`UPDATE jobs SET archived_at = 460, archived_name = 'gone-4' WHERE id = 4`,
+		`INSERT INTO threads (id, job_id, name, pi_session, tmux, started_at, closed_at, attention_at) VALUES
+			(10, 1, 'Open', '/j/open-1/t10/session.jsonl', 'drv-open-1-t10', 100, 0, 0),
+			(11, 1, 'CI', '/j/open-1/t11/session.jsonl', 'drv-open-1-t11', 110, 0, 7),
+			(12, 1, 'Old', '/j/open-1/t12/session.jsonl', 'drv-open-1-t12', 120, 150, 0),
+			(20, 2, 'parked', '/j/parked-2/t20/session.jsonl', 'drv-parked-2-t20', 200, 0, 0),
+			(30, 3, 'Shut', '/j/shut-3/t30/session.jsonl', 'drv-shut-3-t30', 300, 351, 0),
+			(31, 3, 'Side', '/j/shut-3/t31/session.jsonl', 'drv-shut-3-t31', 310, 352, 0),
+			(32, 3, 'Early', '/j/shut-3/t32/session.jsonl', 'drv-shut-3-t32', 320, 330, 0),
+			(40, 4, 'gone', '/j/gone-4/t40/session.jsonl', '', 400, 451, 0)`,
+		`INSERT INTO lanes (id, name, position) VALUES (5, 'Awaiting Review', 0), (6, 'Later', 1)`,
+		`INSERT INTO board_order ("column", position, job_id) VALUES ('lane:5', 0, 2), ('working', 0, 1), ('done', 0, 3)`,
+		`INSERT INTO kv VALUES ('board-columns', '["draft","lane:6","working","blocked","done","lane:5"]'),
+			('tab-order:1', '[11,10]'), ('done-tabs:3', '[30,31]')`,
+	)
+	project := func(slug string) *Job {
+		t.Helper()
+		j, err := s.GetJobBySlug(slug)
+		if err != nil {
+			t.Fatalf("%s: %v", slug, err)
+		}
+		return j
+	}
+	thread := func(id int64) *Thread {
+		t.Helper()
+		th, err := s.GetThread(id)
+		if err != nil {
+			t.Fatalf("thread %d: %v", id, err)
+		}
+		return th
+	}
+
+	open, parked, shut, draft := project("open"), project("parked"), project("shut"), project("draft")
+	if open.Closed() || open.Label != "" || open.Name != "Open" || open.Model != "m" || open.Color != "red" || open.Notes != "n" {
+		t.Fatalf("an active job is an open project with what it had: %+v", open)
+	}
+	if parked.Closed() || parked.Label != "Awaiting Review" {
+		t.Fatalf("a job parked in a column of your own carries that column's name as its label: %+v", parked)
+	}
+	if !shut.Closed() || shut.ClosedAt != 350 {
+		t.Fatalf("a done job is a closed project: %+v", shut)
+	}
+	if draft.Closed() {
+		t.Fatalf("a job that was never started is an open project with no threads: %+v", draft)
+	}
+	if got := []int64{draft.Position, open.Position, shut.Position, parked.Position}; !equalInts(got, []int64{0, 1, 2, 3}) {
+		t.Fatalf("the tabs follow the board as it read, column by column: %v", got)
+	}
+	if arch, _ := s.ListArchivedJobs(); len(arch) != 1 || arch[0].ID != 4 {
+		t.Fatalf("an archived job stays archived, apart from the projects: %+v", arch)
+	}
+	if active, _ := s.ListJobs(); len(active) != 4 {
+		t.Fatalf("projects: %d", len(active))
+	}
+
+	if a, b := thread(10), thread(11); a.State != "working" || b.State != "working" || a.Archived() || b.Archived() || a.UpdatedAt != 180 || b.AttentionAt != 7 || a.Tmux != "drv-open-1-t10" {
+		t.Fatalf("an open tab is a card in the state its job had, its pi untouched: %+v %+v", a, b)
+	}
+	if old := thread(12); old.State != "done" || old.ArchivedAt != 150 || old.FinishedAt != 150 {
+		t.Fatalf("a closed tab is an archived card: %+v", old)
+	}
+	if th := thread(20); th.State != "blocked" || th.LaneID != 0 {
+		t.Fatalf("a parked job's tab sits in its state's column: %+v", th)
+	}
+	if a, b, c := thread(30), thread(31), thread(32); a.State != "blocked" || b.State != "blocked" || a.Archived() || c.State != "done" || !c.Archived() {
+		t.Fatalf("the tabs DONE closed come back when the project is reopened; the rest are archived: %+v %+v %+v", a, b, c)
+	}
+	if th := thread(40); th.State != "" || th.Archived() {
+		t.Fatalf("an archived job's tabs are left as they are: %+v", th)
+	}
+
+	order, err := s.CardOrder(open.ID)
+	if err != nil || !equalInts(order["working"], []int64{11, 10}) {
+		t.Fatalf("cards keep the tab order: %v %v", order, err)
+	}
+	if order, _ := s.CardOrder(shut.ID); !equalInts(order["blocked"], []int64{30, 31}) {
+		t.Fatalf("a closed project's cards: %v", order)
+	}
+
+	for _, j := range []*Job{open, parked, shut, draft} {
+		lanes, err := s.ListLanesOf(j.ID)
+		if err != nil || len(lanes) != 2 || lanes[0].Name != "Awaiting Review" || lanes[1].Name != "Later" || lanes[0].ID == 5 {
+			t.Fatalf("%s gets a copy of today's columns: %+v %v", j.Slug, lanes, err)
+		}
+		want := fmt.Sprintf(`["draft","lane:%d","working","blocked","done","lane:%d"]`, lanes[1].ID, lanes[0].ID)
+		if got, _ := s.GetKV(fmt.Sprintf("board-columns:%d", j.ID)); got != want {
+			t.Fatalf("%s keeps today's column order: %s, want %s", j.Slug, got, want)
+		}
+	}
+	if lanes, _ := s.ListLanesOf(4); len(lanes) != 0 {
+		t.Fatalf("an archived job gets no columns: %+v", lanes)
+	}
+}
+
+func TestCardOrder(t *testing.T) {
+	s := open(t)
+	if err := s.SetCardColumn(1, "working", []int64{3, 4, 3, 0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetCardColumn(2, "working", []int64{9}); err != nil {
+		t.Fatal(err)
+	}
+	order, err := s.CardOrder(1)
+	if err != nil || !equalInts(order["working"], []int64{3, 4}) {
+		t.Fatalf("a column's order is its project's: %v %v", order, err)
+	}
+	if moved, err := s.AppendCard(1, "blocked", 3); err != nil || !moved {
+		t.Fatalf("append: %v %v", moved, err)
+	}
+	if moved, _ := s.AppendCard(1, "blocked", 3); moved {
+		t.Fatal("a card already listed in the column stays where it is")
+	}
+	order, _ = s.CardOrder(1)
+	if !equalInts(order["working"], []int64{4}) || !equalInts(order["blocked"], []int64{3}) {
+		t.Fatalf("a card is in one column: %v", order)
+	}
+	if other, _ := s.CardOrder(2); !equalInts(other["working"], []int64{9}) {
+		t.Fatalf("another project's order is untouched: %v", other)
+	}
+	if err := s.RemoveCard(1, 4); err != nil {
+		t.Fatal(err)
+	}
+	if order, _ = s.CardOrder(1); len(order["working"]) != 0 {
+		t.Fatalf("removed: %v", order)
+	}
+}
+
+func equalInts(a, b []int64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestThreadCardFields(t *testing.T) {
+	s := open(t)
+	j := &Job{Slug: "p"}
+	s.CreateJob(j)
+	th := &Thread{JobID: j.ID, Name: "A", State: "working", Model: "m", Color: "red", LaneID: 3, CreatedAt: 50}
+	if _, err := s.CreateThread(th); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.GetThread(th.ID)
+	if got.State != "working" || got.Model != "m" || got.Color != "red" || got.LaneID != 3 || got.UpdatedAt != 50 || got.Archived() {
+		t.Fatalf("a card's fields are kept: %+v", got)
+	}
+
+	if moved, err := s.MoveThreadState(th.ID, "blocked", "done", nil); err != nil || moved {
+		t.Fatalf("a move from a state the card is not in does nothing: %v %v", moved, err)
+	}
+	moved, err := s.MoveThreadState(th.ID, "working", "blocked", map[string]any{"attention_at": int64(9)})
+	got, _ = s.GetThread(th.ID)
+	if err != nil || !moved || got.State != "blocked" || got.AttentionAt != 9 || got.UpdatedAt <= 50 {
+		t.Fatalf("a move from the state it is in: %v %v %+v", moved, err, got)
+	}
+
+	s.UpdateThreadFields(th.ID, map[string]any{"updated_at": int64(60)})
+	if err := s.SetThreadAttention(th.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = s.GetThread(th.ID); got.AttentionAt != 0 || got.UpdatedAt != 60 {
+		t.Fatalf("clearing the ring does not touch the card's age: %+v", got)
+	}
+	s.UpdateThreadFields(th.ID, map[string]any{"name": "B"})
+	if got, _ = s.GetThread(th.ID); got.Name != "B" || got.UpdatedAt <= 60 {
+		t.Fatalf("an edit stamps the card: %+v", got)
+	}
+}
