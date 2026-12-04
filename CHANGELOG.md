@@ -9,7 +9,7 @@ behind each, [docs/API.md](docs/API.md) the wire contract.
 ## 2026-12-04
 
 - **Each project is its own board, and its cards are threads** (`1889db0`,
-  schema v17). Jobs had grown into long-lived projects with many threads
+  `fd62565`, schema v17). Jobs had grown into long-lived projects with many threads
   each, so the threads are what the board shows now. Every job that was
   active is a project: a tab under the top bar with a board of its own.
   Every tab that was open is a card on it, in the column its own pi's state
