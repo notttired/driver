@@ -245,6 +245,61 @@ func TestThreadLifecycle(t *testing.T) {
 	}
 }
 
+func TestThreadOpensUnderTheTick(t *testing.T) {
+	svc, st, work := threadsFixture(t)
+	d := NewDaemon(svc)
+	j, _ := svc.CreateProject("Multi", work, "", nil)
+	other, _ := svc.CreateProject("Other", work, "", nil)
+	first := startThread(t, svc, j, "first", "")
+	os.WriteFile(first.PiSession, []byte(threadHeader+threadUser+threadAnswer), 0o644)
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				svc.Tmux.Invalidate()
+				d.tick()
+			}
+		}
+	}()
+	var made []*store.Thread
+	for i := 0; i < 6; i++ {
+		th, err := svc.NewThread(j, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		made = append(made, th)
+	}
+	fork, err := svc.ForkThread(j, first, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.CloseProject(j); err != nil {
+		t.Fatal(err)
+	}
+	j, _ = svc.Lookup("multi")
+	if err := svc.ReopenProject(j); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(stop)
+	<-stopped
+	for _, th := range append(made, first) {
+		if got := reload(t, st, th); got.State != "ready" || got.AttentionAt != 0 {
+			t.Fatalf("a thread is a draft with no ring from the moment it opens, through its project closing and reopening, whatever the tick saw meanwhile: %+v", got)
+		}
+	}
+	if got := reload(t, st, fork); got.State != "blocked" || got.AttentionAt != 0 {
+		t.Fatalf("a fork waits on you with no ring: %+v", got)
+	}
+	if open, _ := svc.Projects(); slugsOf(open) != "multi other" || other.Closed() {
+		t.Fatalf("projects: %s", slugsOf(open))
+	}
+}
+
 func TestThreadRings(t *testing.T) {
 	svc, st, work := threadsFixture(t)
 	d := NewDaemon(svc)

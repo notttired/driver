@@ -121,7 +121,7 @@ func (s *Service) ForkThread(j *store.Job, from *store.Thread, name string) (*st
 	if from.Archived() {
 		lane = 0
 	}
-	t, err := s.addThread(j, &store.Thread{Name: name, Model: from.Model, Color: from.Color, State: state, LaneID: lane}, from, true)
+	t, err := s.addThread(j, &store.Thread{Name: name, Model: from.Model, Color: from.Color, State: state, LaneID: lane}, from)
 	if err != nil {
 		return nil, err
 	}

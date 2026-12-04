@@ -143,7 +143,7 @@ func (s *Service) NewThread(j *store.Job, name, model string) (*store.Thread, er
 	if err != nil {
 		return nil, err
 	}
-	t, err := s.addThread(j, &store.Thread{Name: name, Model: strings.TrimSpace(model), State: "ready"}, nil, true)
+	t, err := s.addThread(j, &store.Thread{Name: name, Model: strings.TrimSpace(model), State: "ready"}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -151,22 +151,21 @@ func (s *Service) NewThread(j *store.Job, name, model string) (*store.Thread, er
 	return t, nil
 }
 
-func (s *Service) addThread(j *store.Job, t *store.Thread, from *store.Thread, launch bool) (*store.Thread, error) {
-	piBin := ""
-	if launch {
-		if j.Dir == "" || !util.IsDir(j.Dir) {
-			return nil, Refuse("dir %q is gone", j.Dir)
-		}
-		var err error
-		if piBin, err = s.resolveTools(); err != nil {
-			return nil, err
-		}
+func (s *Service) addThread(j *store.Job, t *store.Thread, from *store.Thread) (*store.Thread, error) {
+	if j.Dir == "" || !util.IsDir(j.Dir) {
+		return nil, Refuse("dir %q is gone", j.Dir)
+	}
+	piBin, err := s.resolveTools()
+	if err != nil {
+		return nil, err
 	}
 	root := s.jobRoots(j)[0]
 	t.JobID = j.ID
 	if from != nil {
 		t.OpenedFrom = from.ID
 	}
+	state := t.State
+	t.State = ""
 	if _, err := s.Store.CreateThread(t); err != nil {
 		return nil, err
 	}
@@ -186,7 +185,6 @@ func (s *Service) addThread(j *store.Job, t *store.Thread, from *store.Thread, l
 		return undo(fmt.Errorf("mkdir %s: %w", tdir, err))
 	}
 	sessionFile := filepath.Join(tdir, "session.jsonl")
-	fields := map[string]any{"pi_session": sessionFile}
 	if from != nil {
 		if fi, err := os.Stat(from.PiSession); err == nil && fi.Mode().IsRegular() {
 			if err := pi.ForkSessionFinished(from.PiSession, sessionFile, time.Now()); err != nil {
@@ -197,19 +195,16 @@ func (s *Service) addThread(j *store.Job, t *store.Thread, from *store.Thread, l
 			}
 		}
 	}
-	if launch {
-		sess = freshThreadSession(j, t)
-		if err := s.clearStaleSession(sess); err != nil {
-			sess = ""
-			return undo(Refuse("%v", err))
-		}
-		cmd := s.Cfg.ThreadLaunchCommand(j, t, piBin, sessionFile)
-		if err := s.Tmux.NewSession(sess, j.Dir, fmt.Sprintf("%s-t%d", j.Slug, t.ID), j.Slug, cmd); err != nil {
-			return undo(Refuse("%v", err))
-		}
-		fields["tmux"], fields["started_at"] = sess, time.Now().Unix()
+	sess = freshThreadSession(j, t)
+	if err := s.clearStaleSession(sess); err != nil {
+		sess = ""
+		return undo(Refuse("%v", err))
 	}
-	if err := s.Store.UpdateThreadFields(t.ID, fields); err != nil {
+	cmd := s.Cfg.ThreadLaunchCommand(j, t, piBin, sessionFile)
+	if err := s.Tmux.NewSession(sess, j.Dir, fmt.Sprintf("%s-t%d", j.Slug, t.ID), j.Slug, cmd); err != nil {
+		return undo(Refuse("%v", err))
+	}
+	if err := s.Store.UpdateThreadFields(t.ID, map[string]any{"pi_session": sessionFile, "tmux": sess, "started_at": time.Now().Unix(), "state": state}); err != nil {
 		return undo(err)
 	}
 	return s.Store.GetThread(t.ID)

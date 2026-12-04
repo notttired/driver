@@ -122,13 +122,11 @@ func (d *Daemon) tick() (live int, firstErr error) {
 			firstErr = err
 		}
 	}
-	snap := d.svc.Tmux.Snapshot()
 	projects, err := d.svc.Projects()
 	if err != nil {
 		return 0, err
 	}
-	now := time.Now().Unix()
-	seen := map[string]bool{}
+	open := map[int64][]*store.Thread{}
 	for _, j := range projects {
 		threads, err := d.svc.Store.ListThreads(j.ID)
 		if err != nil {
@@ -136,9 +134,16 @@ func (d *Daemon) tick() (live int, firstErr error) {
 			continue
 		}
 		for _, t := range threads {
-			if !Live(t) {
-				continue
+			if Live(t) {
+				open[j.ID] = append(open[j.ID], t)
 			}
+		}
+	}
+	snap := d.svc.Tmux.Snapshot()
+	now := time.Now().Unix()
+	seen := map[string]bool{}
+	for _, j := range projects {
+		for _, t := range open[j.ID] {
 			key := threadKey(j, t)
 			seen[key] = true
 			up := snap.Live(ThreadSessionName(j, t))
@@ -226,6 +231,9 @@ func (d *Daemon) settle(j *store.Job, t *store.Thread, obs Observation, now int6
 		fields["attention_at"] = now
 	} else if tr.attention < 0 && t.AttentionAt != 0 {
 		fields["attention_at"] = int64(0)
+	}
+	if cur, err := d.svc.Store.GetJobByID(j.ID); err != nil || cur.Closed() {
+		return nil
 	}
 	moved, err := d.svc.Store.MoveThreadState(t.ID, t.State, state, fields)
 	if err != nil {
