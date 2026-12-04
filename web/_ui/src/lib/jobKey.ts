@@ -1,19 +1,16 @@
-import type { WebJob } from "./types.ts";
+import type { WebCard } from "./types.ts";
 
 /**
- * The board's identity for a job. Archived jobs ride the same `jobs` array as
- * live ones and may REUSE a live job's slug (API.md: slugs are unique among
- * non-archived jobs only), so a bare slug is not a key. Every React key, every
- * dnd-kit id and every "which job is open" lookup goes through this.
+ * The board's identity for a card: its thread's id, as text. Every React
+ * key, every dnd-kit id and every "which card is open" lookup goes through
+ * this.
  */
-export const ARCHIVE_KEY_PREFIX = "archive:";
-
-export function jobKey(j: Pick<WebJob, "slug" | "archived">): string {
-  return j.archived ? ARCHIVE_KEY_PREFIX + j.slug : j.slug;
+export function cardKey(c: Pick<WebCard, "id">): string {
+  return String(c.id);
 }
 
-/** The API slug behind a board key (an archived job's key carries a prefix;
- *  its slug is the archive name the routes take). */
-export function slugOfKey(key: string): string {
-  return key.startsWith(ARCHIVE_KEY_PREFIX) ? key.slice(ARCHIVE_KEY_PREFIX.length) : key;
+/** The thread id behind a board key; 0 for anything that is not one. */
+export function threadOfKey(key: string): number {
+  const id = Number(key);
+  return Number.isInteger(id) && id > 0 ? id : 0;
 }

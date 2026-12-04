@@ -12,15 +12,15 @@ import { CSS } from "@dnd-kit/utilities";
 import type { BoardModel } from "../../hooks/useBoard.ts";
 import { columnDropId, columnSortId, shouldStartDrag, useDragReorder } from "../../hooks/useDragReorder.ts";
 import type { Column } from "../../lib/columns.ts";
-import { jobKey } from "../../lib/jobKey.ts";
+import { cardKey } from "../../lib/jobKey.ts";
 import type { DropColumn } from "../../lib/moves.ts";
-import type { WebJob } from "../../lib/types.ts";
+import type { WebCard } from "../../lib/types.ts";
 
 interface DragContextValue {
   activeKey: string | null;
   /** every column in display order, an in-flight column move applied */
   columns: Column[];
-  orderJobs: (column: Column, jobs: WebJob[]) => WebJob[];
+  orderJobs: (column: Column, cards: WebCard[]) => WebCard[];
   isTarget: (to: DropColumn) => boolean;
   submittingKeys: ReadonlySet<string>;
 }
@@ -28,7 +28,7 @@ interface DragContextValue {
 const IDENTITY: DragContextValue = {
   activeKey: null,
   columns: [],
-  orderJobs: (_column, jobs) => jobs,
+  orderJobs: (_column, cards) => cards,
   isTarget: () => false,
   submittingKeys: new Set<string>(),
 };
@@ -37,10 +37,10 @@ export const DragCtx = createContext<DragContextValue>(IDENTITY);
 
 export interface DragProviderProps {
   board: BoardModel;
-  onOpenJob: (slug: string) => void;
+  onOpenJob: (key: string) => void;
   onToast?: (message: string) => void;
-  /** the card under the pointer while dragging; a bare slug box by default */
-  renderOverlay?: (job: WebJob | null, key: string) => ReactNode;
+  /** the card under the pointer while dragging; a bare name box by default */
+  renderOverlay?: (card: WebCard | null, key: string) => ReactNode;
   children: ReactNode;
 }
 
@@ -80,7 +80,7 @@ export function DragProvider({
           : (renderOverlay?.(drag.activeJob, drag.activeKey) ?? (
               <div className="card dragging-overlay">
                 <div className="card-top">
-                  <span className="slug">{drag.activeJob?.slug ?? drag.activeKey}</span>
+                  <span className="slug">{drag.activeJob?.name ?? drag.activeKey}</span>
                 </div>
               </div>
             ))}
@@ -93,8 +93,8 @@ export function useDragState(): DragContextValue {
   return useContext(DragCtx);
 }
 
-export function useColumnJobs(column: Column, jobs: WebJob[]): WebJob[] {
-  return useContext(DragCtx).orderJobs(column, jobs);
+export function useColumnJobs(column: Column, cards: WebCard[]): WebCard[] {
+  return useContext(DragCtx).orderJobs(column, cards);
 }
 
 /** every column in display order, an in-flight column move applied */
@@ -174,13 +174,13 @@ export function useColumnDrop(column: DropColumn): ColumnDrop {
 
 export interface SortableColumnProps {
   column: Column;
-  jobs: WebJob[];
+  jobs: WebCard[];
   children: ReactNode;
 }
 
 export function SortableColumn({ column, jobs, children }: SortableColumnProps) {
   const ordered = useColumnJobs(column, jobs);
-  const items = useMemo(() => ordered.map((j) => jobKey(j)), [ordered]);
+  const items = useMemo(() => ordered.map((c) => cardKey(c)), [ordered]);
   return (
     <SortableContext items={items} strategy={verticalListSortingStrategy}>
       {children}

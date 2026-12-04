@@ -1,71 +1,62 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { age, bucketJobs, columnFor, columnOf, dirBase, isJobColor, jobColorVar, JOB_COLORS, jobTitle, nameColorVar } from "./format.ts";
-import { makeJob } from "../test/fixtures.ts";
+import { age, bucketCards, cardColorVar, columnFor, columnOf, dirBase, isJobColor, jobColorVar, JOB_COLORS, nameColorVar } from "./format.ts";
+import { makeCard, makeProject } from "../test/fixtures.ts";
 
-describe("jobTitle", () => {
-  it("prefers the typed name, then an archived job's original slug, then the slug", () => {
-    expect(jobTitle(makeJob({ slug: "fix-the-50-bug", name: "Fix the -50 bug" }))).toBe("Fix the -50 bug");
-    expect(jobTitle(makeJob({ slug: "e-12", display_slug: "e", archived: true }))).toBe("e");
-    expect(jobTitle(makeJob({ slug: "e-12", display_slug: "e", name: "E job", archived: true }))).toBe("E job");
-    expect(jobTitle(makeJob({ slug: "plain" }))).toBe("plain");
-  });
-});
-
-describe("bucketJobs", () => {
-  it("routes archived jobs to the drawer whatever their state, others by state", () => {
-    const jobs = [
-      makeJob({ slug: "a", state: "draft" }),
-      makeJob({ slug: "b", state: "working" }),
-      makeJob({ slug: "c", state: "blocked" }),
-      makeJob({ slug: "d", state: "done" }),
-      makeJob({ slug: "e-12", display_slug: "e", state: "done", archived: true }),
-      makeJob({ slug: "f-3", display_slug: "f", state: "working", archived: true }),
+describe("bucketCards", () => {
+  it("routes archived cards to the drawer whatever their state, others by state", () => {
+    const cards = [
+      makeCard({ name: "a", state: "draft" }),
+      makeCard({ name: "b", state: "working" }),
+      makeCard({ name: "c", state: "blocked" }),
+      makeCard({ name: "d", state: "done" }),
+      makeCard({ name: "e", state: "done", archived: true }),
+      makeCard({ name: "f", state: "working", archived: true }),
     ];
-    const b = bucketJobs(jobs);
-    expect(b.byColumn.draft.map((j) => j.slug)).toEqual(["a"]);
-    expect(b.byColumn.working.map((j) => j.slug)).toEqual(["b"]);
-    expect(b.byColumn.blocked.map((j) => j.slug)).toEqual(["c"]);
-    expect(b.byColumn.done.map((j) => j.slug)).toEqual(["d"]);
-    expect(b.archived.map((j) => j.slug)).toEqual(["e-12", "f-3"]);
+    const b = bucketCards(cards);
+    expect(b.byColumn.draft.map((c) => c.name)).toEqual(["a"]);
+    expect(b.byColumn.working.map((c) => c.name)).toEqual(["b"]);
+    expect(b.byColumn.blocked.map((c) => c.name)).toEqual(["c"]);
+    expect(b.byColumn.done.map((c) => c.name)).toEqual(["d"]);
+    expect(b.archived.map((c) => c.name)).toEqual(["e", "f"]);
   });
 
   it("treats an empty or unknown state as draft and keeps payload order", () => {
-    const jobs = [
-      makeJob({ slug: "z", state: "" as "draft" }),
-      makeJob({ slug: "y", state: "weird" as "draft" }),
-      makeJob({ slug: "x", state: "draft" }),
+    const cards = [
+      makeCard({ name: "z", state: "" as "draft" }),
+      makeCard({ name: "y", state: "weird" as "draft" }),
+      makeCard({ name: "x", state: "draft" }),
     ];
-    expect(bucketJobs(jobs).byColumn.draft.map((j) => j.slug)).toEqual(["z", "y", "x"]);
+    expect(bucketCards(cards).byColumn.draft.map((c) => c.name)).toEqual(["z", "y", "x"]);
     expect(columnFor("")).toBe("draft");
     expect(columnFor("nope")).toBe("draft");
     expect(columnFor("blocked")).toBe("blocked");
   });
 
   it("returns empty buckets for an empty board", () => {
-    const b = bucketJobs([]);
+    const b = bucketCards([]);
     expect(b.byColumn.draft).toEqual([]);
     expect(b.byColumn.done).toEqual([]);
     expect(b.archived).toEqual([]);
   });
 
-  it("puts a parked job in its lane, whatever its state, and seeds an empty bucket per lane", () => {
-    const jobs = [
-      makeJob({ slug: "a", state: "working", lane: 3 }),
-      makeJob({ slug: "b", state: "working" }),
-      makeJob({ slug: "c", state: "done", lane: 3 }),
-      makeJob({ slug: "d-1", display_slug: "d", state: "done", lane: 3, archived: true }),
+  it("puts a parked card in its lane, whatever its state, and seeds an empty bucket per lane", () => {
+    const cards = [
+      makeCard({ name: "a", state: "working", lane: 3 }),
+      makeCard({ name: "b", state: "working" }),
+      makeCard({ name: "c", state: "done", lane: 3 }),
+      makeCard({ name: "d", state: "done", lane: 3, archived: true }),
     ];
-    const b = bucketJobs(jobs, [{ id: 3, name: "later" }, { id: 5, name: "review" }]);
-    expect(b.byColumn["lane:3"]?.map((j) => j.slug)).toEqual(["a", "c"]);
+    const b = bucketCards(cards, [{ id: 3, name: "later" }, { id: 5, name: "review" }]);
+    expect(b.byColumn["lane:3"]?.map((c) => c.name)).toEqual(["a", "c"]);
     expect(b.byColumn["lane:5"]).toEqual([]);
-    expect(b.byColumn.working.map((j) => j.slug)).toEqual(["b"]);
+    expect(b.byColumn.working.map((c) => c.name)).toEqual(["b"]);
     expect(b.byColumn.done).toEqual([]);
-    expect(b.archived.map((j) => j.slug)).toEqual(["d-1"]);
-    expect(bucketJobs(jobs).byColumn["lane:3"]?.map((j) => j.slug)).toEqual(["a", "c"]);
-    expect(columnOf(makeJob({ state: "blocked", lane: 7 }))).toBe("lane:7");
-    expect(columnOf(makeJob({ state: "blocked" }))).toBe("blocked");
-    expect(columnOf(makeJob({ state: "blocked", lane: 0 }))).toBe("blocked");
+    expect(b.archived.map((c) => c.name)).toEqual(["d"]);
+    expect(bucketCards(cards).byColumn["lane:3"]?.map((c) => c.name)).toEqual(["a", "c"]);
+    expect(columnOf(makeCard({ state: "blocked", lane: 7 }))).toBe("lane:7");
+    expect(columnOf(makeCard({ state: "blocked" }))).toBe("blocked");
+    expect(columnOf(makeCard({ state: "blocked", lane: 0 }))).toBe("blocked");
   });
 });
 
@@ -103,6 +94,14 @@ describe("dirBase / colours", () => {
     expect(jobColorVar(undefined)).toBe("");
     expect(isJobColor("cyan")).toBe(true);
     expect(isJobColor("")).toBe(false);
+  });
+
+  it("a card wears its own colour, else its project's", () => {
+    const project = makeProject({ color: "blue" });
+    expect(cardColorVar(makeCard({ color: "red" }), project)).toBe("var(--job-red)");
+    expect(cardColorVar(makeCard(), project)).toBe("var(--job-blue)");
+    expect(cardColorVar(makeCard(), makeProject())).toBe("");
+    expect(cardColorVar(makeCard({ color: "red" }), undefined)).toBe("var(--job-red)");
   });
 
   it("hashes a name to a stable palette colour", () => {

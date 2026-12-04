@@ -1,43 +1,43 @@
 import type { Column } from "./columns.ts";
-import { bucketJobs } from "./format.ts";
-import type { WebJob } from "./types.ts";
+import { bucketCards } from "./format.ts";
+import type { WebCard } from "./types.ts";
 
-/** A column's member slugs in server order (archived entries never count). */
-export function columnSlugs(jobs: readonly WebJob[], column: Column): string[] {
-  return (bucketJobs(jobs).byColumn[column] ?? []).map((j) => j.slug);
+/** A column's cards, by thread id, in server order (archived entries never count). */
+export function columnIds(cards: readonly WebCard[], column: Column): number[] {
+  return (bucketCards(cards).byColumn[column] ?? []).map((c) => c.id);
 }
 
 /**
  * What the board payload will look like once the server has applied a
  * same-column reorder: the column's members in the posted order, every other
- * position untouched, the same job OBJECTS. Null when the posted order and the
+ * position untouched, the same card OBJECTS. Null when the posted order and the
  * client's picture of the column disagree in any way — the caller then falls
  * back to a plain refetch rather than painting a guess.
  */
-export function predictReorderedJobs(
-  jobs: readonly WebJob[],
+export function predictReorderedCards(
+  cards: readonly WebCard[],
   column: Column,
-  slugs: readonly string[],
-): WebJob[] | null {
-  const members = bucketJobs(jobs).byColumn[column] ?? [];
+  ids: readonly number[],
+): WebCard[] | null {
+  const members = bucketCards(cards).byColumn[column] ?? [];
 
-  const bySlug = new Map<string, WebJob>();
-  for (const j of members) bySlug.set(j.slug, j);
+  const byId = new Map<number, WebCard>();
+  for (const c of members) byId.set(c.id, c);
 
-  const reordered: WebJob[] = [];
-  for (const s of slugs) {
-    const j = bySlug.get(s);
-    if (j) reordered.push(j);
+  const reordered: WebCard[] = [];
+  for (const id of ids) {
+    const c = byId.get(id);
+    if (c) reordered.push(c);
   }
-  if (reordered.length !== slugs.length) return null;
+  if (reordered.length !== ids.length) return null;
   if (members.length !== reordered.length) return null;
 
-  const memberSet = new Set<WebJob>(members);
+  const memberSet = new Set<WebCard>(members);
   let i = 0;
-  const out: WebJob[] = [];
-  for (const j of jobs) {
-    if (memberSet.has(j)) out.push(reordered[i++] as WebJob);
-    else out.push(j);
+  const out: WebCard[] = [];
+  for (const c of cards) {
+    if (memberSet.has(c)) out.push(reordered[i++] as WebCard);
+    else out.push(c);
   }
   return out;
 }

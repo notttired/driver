@@ -1,5 +1,5 @@
 export interface BoardBarProps {
-  /** the jobs on the board (the archive drawer's aside) */
+  /** the cards on the board (the archive drawer's aside) */
   total: number;
   /** open the ⌘K palette */
   onSearch: () => void;
@@ -16,7 +16,7 @@ export function BoardBar({ total, onSearch }: BoardBarProps) {
         search
         <span className="bb-hint">⌘K</span>
       </button>
-      <span className="bb-read">{`${total} jobs`}</span>
+      <span className="bb-read">{`${total} ${total === 1 ? "thread" : "threads"}`}</span>
     </div>
   );
 }

@@ -1,45 +1,45 @@
 import { describe, expect, it } from "vitest";
 
-import { columnSlugs, predictReorderedJobs } from "./predictReorder.ts";
-import { makeJob } from "../test/fixtures.ts";
+import { columnIds, predictReorderedCards } from "./predictReorder.ts";
+import { makeCard } from "../test/fixtures.ts";
 
-const jobs = [
-  makeJob({ slug: "a", state: "draft" }),
-  makeJob({ slug: "b", state: "working" }),
-  makeJob({ slug: "c", state: "draft" }),
-  makeJob({ slug: "arch-1", display_slug: "arch", state: "draft", archived: true }),
-  makeJob({ slug: "d", state: "draft" }),
+const cards = [
+  makeCard({ id: 1, state: "draft" }),
+  makeCard({ id: 2, state: "working" }),
+  makeCard({ id: 3, state: "draft" }),
+  makeCard({ id: 9, state: "draft", archived: true }),
+  makeCard({ id: 4, state: "draft" }),
 ];
 
-describe("columnSlugs", () => {
-  it("lists a column's slugs in payload order, skipping archived jobs", () => {
-    expect(columnSlugs(jobs, "draft")).toEqual(["a", "c", "d"]);
-    expect(columnSlugs(jobs, "working")).toEqual(["b"]);
-    expect(columnSlugs(jobs, "done")).toEqual([]);
+describe("columnIds", () => {
+  it("lists a column's cards in payload order, skipping archived ones", () => {
+    expect(columnIds(cards, "draft")).toEqual([1, 3, 4]);
+    expect(columnIds(cards, "working")).toEqual([2]);
+    expect(columnIds(cards, "done")).toEqual([]);
   });
 });
 
-describe("predictReorderedJobs", () => {
-  it("rewrites the column's slots in the new order and leaves other jobs in place", () => {
-    const out = predictReorderedJobs(jobs, "draft", ["d", "a", "c"]);
-    expect(out?.map((j) => j.slug)).toEqual(["d", "b", "a", "arch-1", "c"]);
+describe("predictReorderedCards", () => {
+  it("rewrites the column's slots in the new order and leaves other cards in place", () => {
+    const out = predictReorderedCards(cards, "draft", [4, 1, 3]);
+    expect(out?.map((c) => c.id)).toEqual([4, 2, 1, 9, 3]);
     // same objects, not copies
-    expect(out?.[0]).toBe(jobs[4]);
+    expect(out?.[0]).toBe(cards[4]);
   });
 
   it("is a no-op for the current order", () => {
-    const out = predictReorderedJobs(jobs, "draft", ["a", "c", "d"]);
-    expect(out?.map((j) => j.slug)).toEqual(jobs.map((j) => j.slug));
+    const out = predictReorderedCards(cards, "draft", [1, 3, 4]);
+    expect(out?.map((c) => c.id)).toEqual(cards.map((c) => c.id));
   });
 
-  it("refuses a slug set that does not match the column", () => {
-    expect(predictReorderedJobs(jobs, "draft", ["a", "c"])).toBeNull();
-    expect(predictReorderedJobs(jobs, "draft", ["a", "c", "d", "b"])).toBeNull();
-    expect(predictReorderedJobs(jobs, "draft", ["a", "c", "nope"])).toBeNull();
-    expect(predictReorderedJobs(jobs, "working", ["a"])).toBeNull();
+  it("refuses a set of cards that does not match the column", () => {
+    expect(predictReorderedCards(cards, "draft", [1, 3])).toBeNull();
+    expect(predictReorderedCards(cards, "draft", [1, 3, 4, 2])).toBeNull();
+    expect(predictReorderedCards(cards, "draft", [1, 3, 77])).toBeNull();
+    expect(predictReorderedCards(cards, "working", [1])).toBeNull();
   });
 
   it("handles an empty column", () => {
-    expect(predictReorderedJobs(jobs, "done", [])).toEqual(jobs);
+    expect(predictReorderedCards(cards, "done", [])).toEqual(cards);
   });
 });

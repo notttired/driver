@@ -13,9 +13,9 @@ export const CONVERSATION_POLL_MS = 3000;
 
 export interface ConversationPanelProps {
   slug: string;
-  /** the tab shown: a thread id, 0 (default) for the job's first */
-  thread?: number;
-  /** the job has (or had) a pi session; nothing to read before that */
+  /** the thread shown, by id */
+  thread: number;
+  /** the thread has (or had) a pi session; nothing to read before that */
   opened: boolean;
   /** the board's word on pi, for the row of a turn still in progress */
   pi?: WebPi;
@@ -35,7 +35,7 @@ export interface ConversationPanelProps {
  * a click. Polled while the overlay is open; the list keeps to its end until
  * you scroll up.
  */
-export function ConversationPanel({ slug, thread = 0, opened, pi, head, hidden }: ConversationPanelProps) {
+export function ConversationPanel({ slug, thread, opened, pi, head, hidden }: ConversationPanelProps) {
   const last = useRef<WebConversation | null>(null);
   const { data, error } = usePoll<WebConversation>(
     async (signal) => {

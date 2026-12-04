@@ -283,6 +283,20 @@ usage, accounts, self-update) is left out on purpose.
   issue and open PRs, carried as the pair (its id, `driver-roster`) so
   it comes once. Older history stays a `driver_threads` call away. A
   forked thread has heard what its source had, as before.
+  A thread's row is written not started and takes its state with its
+  session name in one write once tmux has it (`addThread`), and the tick
+  lists the threads before it takes its tmux snapshot: a thread the tick
+  reads as open has a session the snapshot can see, so a pi missing from
+  it is a pi that went (a thread made a moment earlier was called exited,
+  with a ring, before its pi was up). Before any state write the tick
+  reads the project again and leaves a closed one alone.
+  The board (`web/_ui`): `ProjectTabs` is what `ThreadTabs` was for a
+  job's tabs — drag to move, double-click to edit, ✕ to close, `+` — one
+  level up; a card is a thread (`WebCard`, keyed by its id), so every
+  drag and button posts `{slug, thread}`; the overlay shows one thread
+  and lost its tab row; the tab keys moved up to projects and the card
+  got ⌘D and ⌘] / ⌘[ ("Board rules" below). The slug is made by the
+  daemon now, so the page no longer previews one.
 - Links are a tab's work (2026-11-30). The links panel gathered every URL
   in the conversation, plus what was added by hand or picked from the
   browser's tabs, pinned and polled with `gh`: a long list, mostly noise,
@@ -499,7 +513,7 @@ internal/api/         HTTP handlers (see docs/API.md); the board payload
 internal/util/        env file loader, small helpers
 web/embed.go          //go:embed all:_ui/dist
 web/serve.go          static files + /api mux on 127.0.0.1:<port>
-web/_ui/              Vite + React + TypeScript SPA (kraken's board, trimmed) + xterm.js + react-markdown
+web/_ui/              Vite + React + TypeScript SPA (kraken's board, trimmed, one per project) + xterm.js + react-markdown
 ext/driver.ts         the pi extension (status.json writer, the driver_notes, driver_work and
                       driver_threads tools); embedded in the binary and written to
                       ~/.driver/ext/driver.ts on every serve start;
@@ -781,7 +795,7 @@ abandoned `session.jsonl`.
 
 ## Conversation record
 
-`GET /api/job/conversation` derives the overlay's record from the tab's
+`GET /api/job/conversation` derives the overlay's record from the thread's
 current session file (`pi_session`, which the tick keeps on the file pi is
 writing — "State derivation") on request, cached on the file's path, size and
 mtime, so the overlay's 3-second poll re-reads a session only when pi appended
@@ -799,7 +813,7 @@ reason (and pi's `errorMessage`). A turn whose last assistant message asked for
 tools gets no row — pi was steered with a further message mid-turn, or was cut
 off before answering; when that is the LAST turn the record is `pending`, and
 the panel's closing row says "working…", "asking you something in the pane" or
-"stopped before answering" from the job's pi state. `system` messages,
+"stopped before answering" from the thread's pi state. `system` messages,
 `custom_message` entries (extensions'), tool results, thinking blocks and every
 non-message entry are skipped. pi's rows render as markdown (react-markdown
 with GitHub flavour: tables, task lists, strikethrough, bare URLs linked; a
@@ -816,7 +830,7 @@ one not shown hidden.
 
 ## Terminal
 
-`GET /api/term?slug=<slug>` upgrades to a websocket. The server starts
+`GET /api/term?slug=<slug>&thread=<id>` upgrades to a websocket. The server starts
 `tmux attach-session -t <sess>` on a pty (`TERM=xterm-256color`,
 `COLORTERM=truecolor`) sized from the first resize message, then pumps bytes both
 ways. Wire: **binary frames** carry terminal bytes in both directions; **text
@@ -844,11 +858,18 @@ The shell also ignores anything but an http(s) URL in `createWebViewWith`.
 
 ## Board rules (kraken's, trimmed)
 
+The tabs under the top bar are the open projects (`ProjectTabs`); the board
+is the one in view's, asked for by slug (`GET /api/board?project=`) and
+remembered by the browser (`driver.project`), as is the card each project was
+left open on (`driver.card:<slug>`) and which of its columns are folded. A
+tab switched to shows the cards it had last time at once and the daemon's
+answer when it lands.
+
 Bucketing: archived → drawer; else `lane` names the column when set, else
 `state` does (`''`/`ready`/unknown → draft). Same-column drop → `POST
-/api/reorder {column, slugs}` (full column, optimistic). WORKING and BLOCKED are
-in arrival order (above); a card that turned blocked on its own wears a ring
-until it is opened, and so does a card while one of its tabs rings. Cross-column moves:
+/api/reorder {slug, column, threads}` (full column, optimistic). Every column
+is in arrival order (above); a card that turned blocked on its own wears a
+ring until it is opened, and its project's tab with it. Cross-column moves:
 
 | from → to | action |
 |---|---|
@@ -862,17 +883,31 @@ until it is opened, and so does a card while one of its tabs rings. Cross-column
 | a lane → the column the card's state names | `/api/job/lane {lane: 0}`; only that column lights up |
 | anything else | no-op |
 
-Card click → the job overlay: head (name + rename, with `as <slug>` beside a name that differs from the slug, the tab in view's issue and open PRs, dir, colour swatch, actions:
-retry / start / stop / done / cancel / reactivate / archive by state), body = the pane
-for every opened job (pi at its prompt, working, blocked, done) or the launch
-form for a not-started one (dir with directory autocomplete, model datalist,
-START), sidebar = the conversation record with the notes (autosaved) a tab
-away.
-The NEW JOB dialog takes a name, dir and model and starts the job itself
-(`/api/job/create`, then `/api/queue`), so the overlay it opens is already on
-the pane. Escape closes; ⌘K opens the palette from anywhere, over whatever
-is open (ctrl-K too while nothing is, since in the pane it is pi's); Escape
-closes the palette first (its escape layer sits above the job's), a pick
-closes it and lands on the pane. ⌘N opens NEW JOB the same way. ⌘-click on a card skips the overlay
-and posts `/api/job/open` (the directory in the editor); the overlay's dir label
-answers the same gesture.
+Every one of them names the project and the thread (`{slug, thread}`).
+
+Card click → the card's overlay, one thread: head (name + rename, `in
+<project>`, fork, its colour swatch, its issue and open PRs, the project's
+folder, actions: retry / start / stop / review / watch / done / cancel /
+reactivate / archive by state), body = the pane for every opened thread (pi
+at its prompt, working, blocked, done) or the launch form for one that is
+not started (model datalist, START), sidebar = the conversation record with
+the project's notes (autosaved) a tab away.
+NEW THREAD takes a name and a model and opens the thread itself
+(`/api/job/thread` new), so the overlay it opens is already on the pane; `+`
+on the tab row takes a project's name, folder and model (`/api/project`
+create, with the project in view as `like`).
+
+Keys, all on the document so the pane and the sidebar both hear them:
+⌘⇧] / ⌘⇧[ the next / previous project, ⌘T a project named by default,
+⌘⇧T the project closed last (the tab row's); ⌘N NEW THREAD, ⌘D a fork of
+the open card named by default, ⌘] / ⌘[ the next / previous card in board
+order, ⌘K the palette from anywhere, over whatever is open (ctrl-K too
+while nothing is, since in the pane it is pi's), ⌘W whatever is on top —
+the palette, a dialog, the open card, and on a bare board the project in
+view, which asks first while one of its threads works. Escape closes the
+palette first (its escape layer sits above the card's), a pick closes it
+and lands on the card, or switches to the project picked. ⌘-click on a card
+skips the overlay and posts `/api/job/open` (the project's folder in the
+editor); the overlay's folder label answers the same gesture. A clicked
+notification names a project and a thread: the app switches to the one and
+opens the other.

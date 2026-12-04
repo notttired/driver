@@ -1,23 +1,13 @@
 import { isHttpUrl, workLabel } from "../../../lib/links.ts";
-import type { WebThread } from "../../../lib/types.ts";
+import type { WebCard } from "../../../lib/types.ts";
 
 export interface Work {
   issues: string[];
   prs: string[];
 }
 
-export function tabWork(t: WebThread | undefined): Work {
-  return { issues: t?.issue ? [t.issue] : [], prs: t?.prs ?? [] };
-}
-
-export function workOf(tabs: readonly WebThread[] | undefined): Work {
-  const issues = new Set<string>();
-  const prs = new Set<string>();
-  for (const t of tabs ?? []) {
-    if (t.issue) issues.add(t.issue);
-    for (const p of t.prs ?? []) prs.add(p);
-  }
-  return { issues: [...issues], prs: [...prs] };
+export function workOf(card: Pick<WebCard, "issue" | "prs"> | undefined): Work {
+  return { issues: card?.issue ? [card.issue] : [], prs: card?.prs ?? [] };
 }
 
 export function WorkChips({ work }: { work: Work }) {

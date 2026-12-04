@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { isOpened, statusToken } from "./status.ts";
+import { projectToken, statusToken } from "./status.ts";
 
 describe("statusToken", () => {
   it("draft", () => {
@@ -66,10 +66,15 @@ describe("an opened draft", () => {
     expect(statusToken({ state: "draft", pi: { state: "ready", ts: 1 } })).toMatchObject({ text: "○ pi open", variant: "ready" });
     expect(statusToken({ state: "draft", pi: { state: "starting", ts: 1 } })).toMatchObject({ text: "○ starting", variant: "starting" });
   });
-  it("isOpened: any pi reading means a pane exists; a not-started draft has none", () => {
-    expect(isOpened({ state: "draft" })).toBe(false);
-    expect(isOpened({ state: "draft", pi: { state: "ready", ts: 1 } })).toBe(true);
-    expect(isOpened({ state: "working" })).toBe(true);
-    expect(isOpened({ state: "done" })).toBe(true);
+});
+
+describe("projectToken", () => {
+  const counts = { draft: 0, working: 0, blocked: 0, done: 0 };
+  it("says what a project's threads are doing: working before waiting on you, else nothing to say", () => {
+    expect(projectToken({ counts: { ...counts, working: 2, blocked: 3 } })).toMatchObject({ variant: "working" });
+    expect(projectToken({ counts: { ...counts, blocked: 3, done: 1 } })).toMatchObject({ variant: "needs-you" });
+    expect(projectToken({ counts: { ...counts, draft: 2 } })).toMatchObject({ variant: "draft" });
+    expect(projectToken({ counts: { ...counts, done: 4 } })).toMatchObject({ variant: "done" });
+    expect(projectToken({ counts })).toMatchObject({ variant: "draft" });
   });
 });

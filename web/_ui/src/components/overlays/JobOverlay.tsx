@@ -2,43 +2,42 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 
 import {
   ApiTimeout,
-  archiveJob,
-  deleteJob,
-  doneJob,
-  fetchJobForm,
+  archiveThread,
+  deleteThread,
+  doneThread,
   fetchModels,
-  killJob,
-  openJobDir,
-  queueJob,
-  reactivateJob,
-  retryJob,
+  fetchProjectNotes,
+  killThread,
+  openProjectDir,
+  reactivateThread,
   retryThread,
-  reviewJob,
-  seenJob,
-  setJobColor,
+  reviewThread,
+  seenThread,
+  setCardColor,
+  startThread,
   stopThread,
-  unarchiveJob,
-  watchJob,
+  unarchiveThread,
+  watchThread,
+  type CardRef,
 } from "../../api/client.ts";
 import type { BoardModel } from "../../hooks/useBoard.ts";
 import { ESC_PRIORITY } from "../../hooks/useEscapeStack.ts";
-import { ARCHIVE_KEY_PREFIX, slugOfKey } from "../../lib/jobKey.ts";
-import { isOpened, statusToken } from "../../lib/status.ts";
-import type { JobForm, ModelsResponse, WebJob, WebThread } from "../../lib/types.ts";
+import { cardKey, threadOfKey } from "../../lib/jobKey.ts";
+import { statusToken } from "../../lib/status.ts";
+import type { ModelsResponse, WebCard, WebProject } from "../../lib/types.ts";
 import { readLS, writeLS } from "../../hooks/useLocalStorage.ts";
 import { DEFAULT_SPLIT, MAX_SPLIT, MIN_SPLIT, SPLIT_KEY, clampSplit, splitFromPointer } from "../../lib/split.ts";
 import { ConversationPanel } from "./ConversationPanel.tsx";
-import { ForkButton, ForkRow, suggestForkName, useForkControl, type ForkControlState } from "./ForkControl.tsx";
+import { ForkButton, ForkRow, useForkControl, type ForkControlState } from "./ForkControl.tsx";
 import { LaunchForm } from "./LaunchForm.tsx";
-import { WorkChips, tabWork } from "../board/chips/WorkChips.tsx";
+import { WorkChips, workOf } from "../board/chips/WorkChips.tsx";
 import { NotesPanel } from "./NotesPanel.tsx";
 import { Overlay, type Mutate } from "./Overlay.tsx";
 import { RenameButton, RenameRow, useRenameControl, type RenameControlState } from "./RenameControl.tsx";
 import { SideSwitch, type SideView } from "./SideSwitch.tsx";
 import { SwatchStrip } from "./SwatchStrip.tsx";
-import { ThreadTabs } from "./ThreadTabs.tsx";
 
-// xterm is half the bundle; it loads the first time an opened job's pane shows
+// xterm is half the bundle; it loads the first time an opened thread's pane shows
 const TerminalPane = lazy(() =>
   import("./TerminalPane.tsx").then((m) => ({ default: m.TerminalPane })),
 );
@@ -47,37 +46,35 @@ type Flush = () => Promise<void>;
 type RegisterFlush = (fn: Flush | null) => void;
 
 export interface JobOverlayProps {
-  /** board key (jobKey()) of the open job, null when closed */
+  /** board key (cardKey()) of the open card, null when closed */
   openKey: string | null;
-  /** the tab shown: a thread id, 0 for the job's first (the app's, so the
-   *  palette can open a job on a thread) */
-  thread: number;
-  onThread: (id: number) => void;
   board: BoardModel;
   mutate: Mutate;
   onClose: () => void;
-  /** the rename landed; the app re-points openKey */
-  onRenamed: (key: string) => void;
+  /** a fork landed; the app opens its card */
+  onOpen: (key: string) => void;
   onToast: (message: string) => void;
 }
 
 /**
- * The job detail view. Head: slug (+ rename), colour, status, dir, actions by
- * state. Body: pi's pane once the job is opened (a draft whose pi is up,
- * working, blocked, done), the launch form (dir, model, START) for a
- * not-started draft; sidebar: notes and the conversation record side by
- * side; the head carries the tab in view's issue and open PRs. The body is keyed by slug — a rename or a different job
- * is a fresh mount — while the rename and fork controls and the auto-close
- * rule live up here where they survive that remount.
+ * A card's detail view: one thread. Head: name (+ rename, fork), colour,
+ * status, its issue and open PRs, the project's folder, actions by state.
+ * Body: pi's pane once the thread is opened (a draft whose pi is up,
+ * working, blocked, done), the launch form (model, START) for one that is
+ * not started; sidebar: the conversation record and the project's notes
+ * side by side. The body is keyed by thread — another card is a fresh mount
+ * — while the rename and fork controls and the auto-close rule live up here
+ * where they survive that remount.
  */
-export function JobOverlay({ openKey, thread, onThread, board, mutate, onClose, onRenamed, onToast }: JobOverlayProps) {
+export function JobOverlay({ openKey, board, mutate, onClose, onOpen, onToast }: JobOverlayProps) {
   const open = openKey !== null;
-  const slug = openKey === null ? null : slugOfKey(openKey);
-  const archived = openKey?.startsWith(ARCHIVE_KEY_PREFIX) ?? false;
-  const job = openKey === null ? undefined : board.byKey.get(openKey);
+  const card = openKey === null ? undefined : board.byKey.get(openKey);
+  const slug = board.slug;
+  const thread = openKey === null ? 0 : threadOfKey(openKey);
+  const ref = useMemo<CardRef | null>(() => (thread ? { slug, thread } : null), [slug, thread]);
 
-  // auto-close when the job leaves the board (archive, unarchive, delete, a
-  // rename from elsewhere) — captured lazily, since a just-created draft may
+  // auto-close when the card leaves the board (delete, or its project is
+  // closed from elsewhere) — captured lazily, since a just-made thread may
   // not be on the board yet; state changes are not departures
   const seen = useRef(false);
   useEffect(() => {
@@ -89,7 +86,7 @@ export function JobOverlay({ openKey, thread, onThread, board, mutate, onClose, 
     else if (seen.current) onClose();
   }, [board.byKey, openKey, onClose]);
 
-  // pending autosaves (form, notes) are flushed before a rename or a submit
+  // pending autosaves (form, notes) are flushed before a rename or a start
   const flushers = useRef(new Map<string, Flush>());
   const registerFlush = useCallback(
     (name: string): RegisterFlush =>
@@ -105,39 +102,26 @@ export function JobOverlay({ openKey, thread, onThread, board, mutate, onClose, 
     await Promise.all([...flushers.current.values()].map((f) => f()));
   }, []);
 
-  const rename = useRenameControl(
-    slug,
-    job?.name ?? "",
-    (to) => onRenamed(archived ? ARCHIVE_KEY_PREFIX + to : to),
-    { open, beforeSubmit: flushAll },
-  );
-
-  // the fork box opens on "<name> fork" (then "fork 2", …): a name no job on
-  // the board has; a landed fork becomes the open job
-  const byKey = board.byKey;
-  const baseName = job?.name || job?.display_slug || slug || "";
-  const forkName = useMemo(() => suggestForkName(baseName, (s) => byKey.has(s)), [baseName, byKey]);
+  const refetch = board.refetch;
+  const rename = useRenameControl(ref, card?.name ?? "", () => void refetch(), { open, beforeSubmit: flushAll });
   const fork = useForkControl(
-    slug,
-    forkName,
-    (to, name) => {
-      void board.refetch();
-      onRenamed(to);
-      onToast(`forked as ${name}`);
+    ref,
+    (made) => {
+      void refetch();
+      onOpen(cardKey(made));
+      onToast(`forked as ${made.name}`);
     },
     { open, beforeSubmit: flushAll },
   );
 
   return (
     <Overlay id="job-overlay" open={open} priority={ESC_PRIORITY.job} onClose={onClose} panelClassName="job-panel">
-      {slug !== null ? (
+      {ref !== null ? (
         <JobPanel
-          key={slug}
-          slug={slug}
-          archived={archived}
-          job={job}
-          thread={thread}
-          onThread={onThread}
+          key={ref.thread}
+          card={ref}
+          job={card}
+          project={board.project}
           board={board}
           mutate={mutate}
           onClose={onClose}
@@ -154,11 +138,9 @@ export function JobOverlay({ openKey, thread, onThread, board, mutate, onClose, 
 }
 
 interface JobPanelProps {
-  slug: string;
-  archived: boolean;
-  job: WebJob | undefined;
-  thread: number;
-  onThread: (id: number) => void;
+  card: CardRef;
+  job: WebCard | undefined;
+  project: WebProject | undefined;
   board: BoardModel;
   mutate: Mutate;
   onClose: () => void;
@@ -171,11 +153,9 @@ interface JobPanelProps {
 }
 
 function JobPanel({
-  slug,
-  archived,
+  card,
   job,
-  thread,
-  onThread,
+  project,
   board,
   mutate,
   onClose,
@@ -186,63 +166,51 @@ function JobPanel({
   registerNotesFlush,
   flushAll,
 }: JobPanelProps) {
-  const [form, setForm] = useState<JobForm | null>(null);
-  const [formError, setFormError] = useState("");
+  const { slug } = card;
+  const [notes, setNotes] = useState<string | null>(null);
+  const [notesError, setNotesError] = useState("");
   const [epoch, setEpoch] = useState(0);
   const [models, setModels] = useState<ModelsResponse | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
-  const loadForm = useCallback(
-    (signal?: AbortSignal) =>
-      fetchJobForm(slug, signal)
-        .then((f) => {
-          setForm(f);
-          setFormError("");
-        })
-        .catch((e: unknown) => {
-          if (signal?.aborted) return;
-          setFormError(e instanceof Error ? e.message : String(e));
-        }),
-    [slug],
-  );
-
-  // on mount, on an explicit reload, and when the board's state for the job
-  // flips or its pi comes up (START swaps the launch form for the pane)
-  const state = job?.state;
-  const boardOpened = job ? isOpened(job) : undefined;
+  // the notes are the project's: read once before the panel mounts, so what
+  // is typed first never overwrites what is there
   useEffect(() => {
     const ac = new AbortController();
-    void loadForm(ac.signal);
+    fetchProjectNotes(slug, ac.signal)
+      .then((n) => {
+        setNotes(n.text);
+        setNotesError("");
+      })
+      .catch((e: unknown) => {
+        if (!ac.signal.aborted) setNotesError(e instanceof Error ? e.message : String(e));
+      });
     return () => ac.abort();
-  }, [loadForm, epoch, state, boardOpened]);
-  // the board is the fresher word; the form stands in until the job is on it
-  const opened = boardOpened ?? (form ? !form.editable : false);
+  }, [slug, epoch]);
 
-  // the attention ring waits for exactly this: the tab open in front of the
+  const opened = job?.opened ?? true;
+  const archived = job?.archived ?? false;
+  const title = job?.name ?? `thread ${card.thread}`;
+
+  // the attention ring waits for exactly this: the card open in front of the
   // operator. One acknowledgement per ring — the board refetch after the
-  // write drops the flag; should it come back while the tab is still in
+  // write drops the flag; should it come back while the card is still in
   // view (pi went quiet again), they are looking at it, so it goes again.
-  const attention = job?.attention ?? false;
-  const tabs = job?.threads ?? [];
-  const shown = tabs.find((t) => t.id === thread) ?? tabs[0];
-  const shownId = shown?.id ?? 0;
-  const due = tabs.some((t) => t.attention) ? (shown?.attention ?? false) : attention;
-  const acknowledged = useRef<string | null>(null);
+  const due = job?.attention ?? false;
+  const acknowledged = useRef(false);
   useEffect(() => {
     if (!due) {
-      acknowledged.current = null;
+      acknowledged.current = false;
       return;
     }
-    const key = `${slug}/${shownId}`;
-    if (acknowledged.current === key) return;
-    acknowledged.current = key;
-    void mutate(() => seenJob(slug, shownId));
-  }, [due, slug, shownId, mutate]);
+    if (acknowledged.current) return;
+    acknowledged.current = true;
+    void mutate(() => seenThread(card));
+  }, [due, card, mutate]);
 
   // the model datalist is only needed by the launch form
-  const editable = form?.editable ?? false;
   useEffect(() => {
-    if (!editable || models) return;
+    if (opened || models) return;
     let gone = false;
     fetchModels()
       .then((m) => {
@@ -254,7 +222,7 @@ function JobPanel({
     return () => {
       gone = true;
     };
-  }, [editable, models]);
+  }, [opened, models]);
 
   const run = async (name: string, op: () => Promise<unknown>, opts: { flush?: boolean } = {}) => {
     if (busy) return;
@@ -262,39 +230,24 @@ function JobPanel({
     try {
       if (opts.flush) await flushAll();
       const err = await mutate(op);
-      if (err instanceof ApiTimeout) onToast(`${slug}: still starting — the board will catch up`);
-      else if (err) onToast(`${slug}: ${err.message}`);
+      if (err instanceof ApiTimeout) onToast(`${title}: still starting — the board will catch up`);
+      else if (err) onToast(`${title}: ${err.message}`);
     } finally {
       setBusy(null);
     }
   };
 
-
-  const tok = statusToken(job ?? { state: form?.state ?? "draft" });
-  const dir = job?.dir ?? form?.dir ?? "";
-  // the tabs: the job's pis; the one shown is the app's (another job
-  // starts on its first) and falls back to the first when
-  // the thread it was on is closed
-  const title = title0(job, form, slug);
-  const jobThreads = job?.threads;
-  const threads = useMemo<WebThread[]>(
-    () => jobThreads ?? [{ id: 0, name: title, live: job?.live ?? false, pi: job?.pi, retryable: job?.retryable }],
-    [jobThreads, title, job?.live, job?.pi, job?.retryable],
-  );
-  const setThread = onThread;
+  const tok = statusToken(job ?? { state: "draft" });
+  const dir = project?.dir ?? "";
   // the sidebar: the conversation, or the notes when asked
   const [side, setSide] = useState<SideView>("conversation");
   const sideHead = <SideSwitch view={side} onSwitch={setSide} />;
-  const cur: WebThread = threads.find((t) => t.id === thread) ?? threads[0] ?? { id: 0, name: title, live: false };
-  useEffect(() => {
-    if (thread !== 0 && !threads.some((t) => t.id === thread)) setThread(0);
-  }, [thread, threads]);
-  const live = cur.live;
+  const live = job?.live ?? false;
   // attach whenever a tmux session can exist: opened drafts, working and
-  // blocked jobs keep theirs even after pi exits (dead pane, last screen
-  // intact); done jobs had theirs killed, so the pane shows the ended banner
-  // straight away.
-  const attach = opened && job?.state !== "done";
+  // blocked threads keep theirs even after pi exits (dead pane, last screen
+  // intact); done threads had theirs killed, so the pane shows the ended
+  // banner straight away.
+  const attach = opened && job?.state !== "done" && !archived;
   // main/sidebar split, the main pane's share in percent; dragged on the
   // divider, remembered per browser.
   const [split, setSplit] = useState(() => clampSplit(Number(readLS(SPLIT_KEY) ?? DEFAULT_SPLIT)));
@@ -307,7 +260,7 @@ function JobPanel({
     const r = bodyRef.current?.getBoundingClientRect();
     if (r) setSplit(splitFromPointer(e.clientX, r.left, r.width));
   };
-  const effState = archived ? "archived" : (job?.state ?? form?.state ?? "draft");
+  const effState = archived ? "archived" : (job?.state ?? "draft");
 
   const actions = (() => {
     const b = (name: string, label: string, op: () => Promise<unknown>, extra: { cls?: string; disabled?: boolean; title?: string; confirm?: string; flush?: boolean } = {}) => (
@@ -332,71 +285,70 @@ function JobPanel({
         // (pi at its prompt, nothing sent — the pane, DONE and CANCEL)
         return opened
           ? [
-              b("done", "✓ DONE", () => doneJob(slug), { title: "close pi, mark done" }),
-              b("cancel", "✕ CANCEL", () => killJob(slug), {
+              b("done", "✓ DONE", () => doneThread(card), { title: "close pi, mark done" }),
+              b("cancel", "✕ CANCEL", () => killThread(card), {
                 cls: "btn ghost danger",
-                title: "close pi; the job goes back to not started",
-                confirm: `Cancel ${title}? Its pi is closed and the job goes back to not started.`,
+                title: "close pi; the thread goes back to not started",
+                confirm: `Cancel ${title}? Its pi is closed and the thread goes back to not started.`,
               }),
             ]
           : [
-              b("start", "▶ START", () => queueJob(slug), {
+              b("start", "▶ START", () => startThread(card), {
                 cls: "btn primary",
-                title: "open pi in the job's directory (drag to WORKING does the same)",
+                title: "open pi in the project's folder (drag to WORKING does the same)",
                 flush: true,
               }),
             ];
       case "working":
       case "blocked":
         return [
-          ...(cur.retryable
+          ...(job?.retryable
             ? [
-                b("retry", "↻ RETRY", () => (cur.id ? retryThread(slug, cur.id) : retryJob(slug)), {
+                b("retry", "↻ RETRY", () => retryThread(card), {
                   cls: "btn primary",
                   title:
-                    cur.pi?.state === "exited"
+                    job.pi?.state === "exited"
                       ? "start pi again on this conversation; it continues if it was cut off mid-turn"
                       : "pi gave up on its last turn: tell it to continue",
                 }),
               ]
             : []),
-          b("stop", "■ STOP", () => stopThread(slug, cur.id), {
+          b("stop", "■ STOP", () => stopThread(card), {
             disabled: !live,
-            title: "send Escape to this tab's pane — interrupt what its pi is doing",
+            title: "send Escape to the pane — interrupt what its pi is doing",
           }),
-          b("review", "🔍 REVIEW", () => reviewJob(slug, cur.id), {
+          b("review", "🔍 REVIEW", () => reviewThread(card), {
             disabled: !live,
-            title: "ask this tab's pi for an adversarial review of its work from a second agent (ae-deep-reviewer); it reports the findings and changes nothing until you say",
+            title: "ask this thread's pi for an adversarial review of its work from a second agent (ae-deep-reviewer); it reports the findings and changes nothing until you say",
           }),
-          b("watch", "👁 WATCH", () => watchJob(slug, cur.id), {
+          b("watch", "👁 WATCH", () => watchThread(card), {
             disabled: !live,
-            title: "ask this tab's pi to get the work merged, fixing failing checks, review comments and conflicts itself and asking you only about critical design decisions; then to follow the deploy and watch it for 30 minutes",
+            title: "ask this thread's pi to get the work merged, fixing failing checks, review comments and conflicts itself and asking you only about critical design decisions; then to follow the deploy and watch it for 30 minutes",
           }),
-          b("done", "✓ DONE", () => doneJob(slug), { title: "kill the session, mark done" }),
-          b("cancel", "✕ CANCEL", () => killJob(slug), {
+          b("done", "✓ DONE", () => doneThread(card), { title: "kill the session, mark done" }),
+          b("cancel", "✕ CANCEL", () => killThread(card), {
             cls: "btn ghost danger",
-            title: "kill the session and return the job to DRAFT",
+            title: "kill the session and return the thread to DRAFT",
             confirm: `Cancel ${title}? Its session is killed and it returns to DRAFT.`,
           }),
         ];
       case "done":
         return [
-          b("reactivate", "↻ REACTIVATE", () => reactivateJob(slug), {
+          b("reactivate", "↻ REACTIVATE", () => reactivateThread(card), {
             cls: "btn primary",
-            disabled: job?.reactivatable === false,
-            title: job?.reactivatable === false ? "its directory is gone" : "relaunch pi on the same session",
+            title: "relaunch pi on the same conversation",
           }),
-          b("archive", "▣ ARCHIVE", () => archiveJob(slug), {
+          b("archive", "▣ ARCHIVE", () => archiveThread(card), {
             disabled: live,
-            title: live ? "a live session cannot be archived" : "archive (frees the slug)",
+            title: live ? "a live session cannot be archived" : "archive",
           }),
         ];
       case "archived":
         return [
-          b("unarchive", "⬆ UNARCHIVE", () => unarchiveJob(slug)),
-          b("delete", "✕ DELETE FOREVER", () => deleteJob(slug), {
+          b("unarchive", "⬆ UNARCHIVE", () => unarchiveThread(card)),
+          b("delete", "✕ DELETE FOREVER", () => deleteThread(card), {
             cls: "btn ghost danger",
-            confirm: `Delete ${title} forever? This removes its job directory.`,
+            confirm: `Delete ${title} forever? This removes its conversation.`,
           }),
         ];
       default:
@@ -407,34 +359,34 @@ function JobPanel({
   return (
     <>
       <div className="panel-head">
-        <span className="panel-title" title={slug}>
+        <span className="panel-title" title={`thread ${card.thread}`}>
           {title}
         </span>
-        {job && title !== job.slug ? (
-          <span className="as" title={archived ? "its name in the archive" : "its slug — the API, the job dir and the tmux session go by it"}>
-            as {job.slug}
+        {project ? (
+          <span className="as" title="its project — the folder it works in, the notes and the model it starts on are the project's">
+            in {project.name}
           </span>
         ) : null}
         <RenameButton state={rename} visible={!archived} />
-        <ForkButton state={fork} visible={!archived} />
+        <ForkButton state={fork} visible />
         <SwatchStrip
           compact
-          value={job?.color ?? form?.color}
+          value={job?.color}
           disabled={archived || busy !== null}
-          onPick={(c) => void run("color", () => setJobColor(slug, c))}
+          onPick={(c) => void run("color", () => setCardColor(card, c))}
         />
         <span className={`status status-${tok.variant}` + (live ? " live" : "")} title={tok.title ?? tok.detail}>
           {archived ? "■ archived" : tok.text}
           {tok.detail ? <i className="tool">{tok.detail}</i> : null}
         </span>
-        <WorkChips work={tabWork(cur)} />
+        <WorkChips work={workOf(job)} />
         {dir ? (
           <span
             className="dir"
-            title={archived ? dir : `${dir}\n⌘-click: open in editor`}
+            title={`${dir}\n⌘-click: open in editor`}
             onClick={(e) => {
-              if (!e.metaKey || archived) return;
-              openJobDir(slug).catch((err: unknown) => onToast(`${slug}: ${err instanceof Error ? err.message : String(err)}`));
+              if (!e.metaKey) return;
+              openProjectDir(slug).catch((err: unknown) => onToast(`${slug}: ${err instanceof Error ? err.message : String(err)}`));
             }}
           >
             {dir}
@@ -447,43 +399,21 @@ function JobPanel({
         </button>
       </div>
       <RenameRow state={rename} />
-      <ForkRow state={fork} column={effState} />
+      <ForkRow state={fork} />
       <div className="job-body" ref={bodyRef} style={{ "--job-split": String(split) } as React.CSSProperties}>
         <div className="job-main">
-          {formError ? (
-            <div className="answer-note">
-              ✗ {formError}{" "}
-              <button className="btn" onClick={() => setEpoch((e) => e + 1)}>
-                retry
-              </button>
-            </div>
-          ) : form === null ? (
-            <div className="editor-hint">loading…</div>
-          ) : !opened ? (
+          {!opened ? (
             <LaunchForm
-              key={`${slug}:${epoch}`}
-              form={form}
+              card={card}
+              model={job?.model ?? ""}
+              projectModel={project?.model ?? ""}
               models={models}
-              onSaved={(mtime) => setForm((f) => (f ? { ...f, mtime } : f))}
-              onReload={() => setEpoch((e) => e + 1)}
               registerFlush={registerFormFlush}
             />
           ) : (
-            <>
-              {attach ? (
-                <ThreadTabs
-                  slug={slug}
-                  threads={threads}
-                  current={cur.id}
-                  onSelect={setThread}
-                  onChanged={() => board.refetch()}
-                  onToast={onToast}
-                />
-              ) : null}
-              <Suspense fallback={<div className="editor-hint">loading terminal…</div>}>
-                <TerminalPane key={`${slug}:${cur.id}`} slug={slug} thread={cur.id} attach={attach} />
-              </Suspense>
-            </>
+            <Suspense fallback={<div className="editor-hint">loading terminal…</div>}>
+              <TerminalPane key={`${slug}:${card.thread}`} slug={slug} thread={card.thread} attach={attach} />
+            </Suspense>
           )}
         </div>
         <div
@@ -515,36 +445,43 @@ function JobPanel({
           }}
         />
         <aside className="job-side">
-          {form !== null ? (
-            <>
-              <div className="side-main">
-                <ConversationPanel
-                  key={`${slug}:${cur.id}`}
-                  slug={slug}
-                  thread={cur.id}
-                  opened={opened}
-                  pi={cur.pi ?? job?.pi}
-                  head={sideHead}
-                  hidden={side !== "conversation"}
-                />
-                <NotesPanel
-                  slug={slug}
-                  initial={form.notes}
-                  head={sideHead}
-                  hidden={side !== "notes"}
-                  onSaved={() => void board.refetch()}
-                  registerFlush={registerNotesFlush}
-                />
-              </div>
-            </>
-          ) : null}
+          <div className="side-main">
+            <ConversationPanel
+              key={`${slug}:${card.thread}`}
+              slug={slug}
+              thread={card.thread}
+              opened={opened}
+              pi={job?.pi}
+              head={sideHead}
+              hidden={side !== "conversation"}
+            />
+            {notes !== null ? (
+              <NotesPanel
+                slug={slug}
+                initial={notes}
+                head={sideHead}
+                hidden={side !== "notes"}
+                onSaved={() => void board.refetch()}
+                registerFlush={registerNotesFlush}
+              />
+            ) : side === "notes" ? (
+              <section className="side-panel notes-panel">
+                <div className="side-head">{sideHead}</div>
+                {notesError ? (
+                  <div className="answer-note">
+                    ✗ {notesError}{" "}
+                    <button className="btn" onClick={() => setEpoch((e) => e + 1)}>
+                      retry
+                    </button>
+                  </div>
+                ) : (
+                  <div className="editor-hint">loading…</div>
+                )}
+              </section>
+            ) : null}
+          </div>
         </aside>
       </div>
     </>
   );
-}
-
-/** What the overlay calls the job: its name, else its slug. */
-function title0(job: WebJob | undefined, form: JobForm | null, slug: string): string {
-  return job?.name || form?.name || job?.display_slug || form?.slug || slug;
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { fetchJobNotes, saveJobNotes } from "../../api/client.ts";
+import { fetchProjectNotes, saveProjectNotes } from "../../api/client.ts";
 import { useDebouncedDraft } from "../../hooks/useDebouncedDraft.ts";
 import { usePoll } from "../../hooks/usePoll.ts";
 
@@ -26,8 +26,8 @@ type SaveState =
   | { kind: "saved" }
   | { kind: "error"; message: string };
 
-/** Free-form notes, autosaved 600ms after the last keystroke. Keyed by slug
- *  from the overlay, so a different job is a fresh mount. Polled, so what pi
+/** The project's free-form notes, autosaved 600ms after the last keystroke.
+ *  Keyed by slug from the overlay, so a different project is a fresh mount. Polled, so what pi
  *  writes to them (its driver_notes tool) shows up while you have nothing
  *  unsaved; what you are typing wins over it. */
 export function NotesPanel({ slug, initial, head, hidden, onSaved, registerFlush }: NotesPanelProps) {
@@ -45,7 +45,7 @@ export function NotesPanel({ slug, initial, head, hidden, onSaved, registerFlush
     (s, t) => {
       saves.current++;
       setSave({ kind: "saving" });
-      const p = saveJobNotes(s, t)
+      const p = saveProjectNotes(s, t)
         .then(() => {
           if (inflight.current === p) held.current = t;
           setSave({ kind: "saved" });
@@ -64,7 +64,7 @@ export function NotesPanel({ slug, initial, head, hidden, onSaved, registerFlush
 
   usePoll(async (signal) => {
     const before = saves.current;
-    const { text: t } = await fetchJobNotes(slug, signal);
+    const { text: t } = await fetchProjectNotes(slug, signal);
     if (saves.current !== before || inflight.current || t === held.current || typed.current !== held.current) return;
     held.current = t;
     sync.cancel();

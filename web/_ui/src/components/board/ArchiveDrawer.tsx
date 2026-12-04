@@ -1,13 +1,13 @@
 import { useLocalStorageFlag } from "../../hooks/useLocalStorage.ts";
-import { jobKey } from "../../lib/jobKey.ts";
+import { cardKey } from "../../lib/jobKey.ts";
 import { ARCHIVED } from "../../lib/moves.ts";
-import type { WebJob } from "../../lib/types.ts";
+import type { WebCard } from "../../lib/types.ts";
 import { ArchivedCard } from "./ArchivedCard.tsx";
 import type { BoardActions } from "./BoardView.tsx";
 import { useColumnDrop } from "./DragProvider.tsx";
 
 export interface ArchiveDrawerProps {
-  archived: WebJob[];
+  archived: WebCard[];
   actions: BoardActions;
 }
 
@@ -33,8 +33,8 @@ export function ArchiveDrawer({ archived, actions }: ArchiveDrawerProps) {
       </button>
       {shown > 0 ? (
         <div className="archive-cards" hidden={!open}>
-          {archived.map((j) => (
-            <ArchivedCard key={jobKey(j)} job={j} actions={actions} />
+          {archived.map((c) => (
+            <ArchivedCard key={cardKey(c)} card={c} actions={actions} />
           ))}
         </div>
       ) : null}

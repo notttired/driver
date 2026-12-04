@@ -1,14 +1,14 @@
 import type { CSSProperties } from "react";
 
-import { age, dirBase, jobColorVar, jobTitle } from "../../lib/format.ts";
-import { jobKey } from "../../lib/jobKey.ts";
-import type { WebJob } from "../../lib/types.ts";
+import { age, cardColorVar } from "../../lib/format.ts";
+import { cardKey } from "../../lib/jobKey.ts";
+import type { WebCard } from "../../lib/types.ts";
+import { useProject } from "../../hooks/useProject.ts";
 import type { BoardActions } from "./BoardView.tsx";
 
-export function ArchivedCard({ job, actions }: { job: WebJob; actions: BoardActions }) {
-  const key = jobKey(job);
-  const jc = jobColorVar(job);
-  const name = jobTitle(job);
+export function ArchivedCard({ card, actions }: { card: WebCard; actions: BoardActions }) {
+  const key = cardKey(card);
+  const jc = cardColorVar(card, useProject());
   const style = {
     "--state": "var(--text-2)",
     ...(jc ? { "--job-color": jc } : {}),
@@ -17,7 +17,7 @@ export function ArchivedCard({ job, actions }: { job: WebJob; actions: BoardActi
     <div
       className="card archived"
       style={style}
-      data-slug={job.slug}
+      data-thread={card.id}
       data-editable="false"
       onClick={() => {
         if (window.getSelection()?.toString()) return;
@@ -25,18 +25,12 @@ export function ArchivedCard({ job, actions }: { job: WebJob; actions: BoardActi
       }}
     >
       <div className="card-top">
-        <span className="slug">{name}</span>
-        {name !== job.slug ? <span className="as">as {job.slug}</span> : null}
+        <span className="slug">{card.name}</span>
         <span className="state">■ archived</span>
       </div>
       <div className="meta">
-        {job.dir ? (
-          <span className="repo muted" title={job.dir}>
-            {dirBase(job.dir)}
-          </span>
-        ) : null}
         <span className="age" data-age>
-          {age(job.finished_at || job.mtime)}
+          {age(card.finished_at || card.mtime)}
         </span>
       </div>
       <div className="card-actions">
@@ -45,7 +39,7 @@ export function ArchivedCard({ job, actions }: { job: WebJob; actions: BoardActi
           data-no-drag
           onClick={(e) => {
             e.stopPropagation();
-            actions.onUnarchive(job.slug);
+            actions.onUnarchive(card);
           }}
         >
           ⬆ unarchive
@@ -55,8 +49,8 @@ export function ArchivedCard({ job, actions }: { job: WebJob; actions: BoardActi
           data-no-drag
           onClick={(e) => {
             e.stopPropagation();
-            if (window.confirm(`Delete ${name} forever? This removes its job directory.`)) {
-              actions.onDeleteForever(job.slug);
+            if (window.confirm(`Delete ${card.name} forever? This removes its conversation.`)) {
+              actions.onDeleteForever(card);
             }
           }}
         >

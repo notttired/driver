@@ -27,11 +27,10 @@ import { arrayMove, sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import { reorderColumn, reorderColumns } from "../api/client.ts";
 import type { Column } from "../lib/columns.ts";
 import { columnFor } from "../lib/format.ts";
-import { jobKey } from "../lib/jobKey.ts";
+import { cardKey } from "../lib/jobKey.ts";
 import { ARCHIVED, SUBMIT_ENDPOINT, resolveMove, type DropColumn, type MoveContext } from "../lib/moves.ts";
-import { columnSlugs, predictReorderedJobs } from "../lib/predictReorder.ts";
-import { isOpened } from "../lib/status.ts";
-import type { WebBoard, WebJob } from "../lib/types.ts";
+import { columnIds, predictReorderedCards } from "../lib/predictReorder.ts";
+import type { WebBoard, WebCard } from "../lib/types.ts";
 import type { BoardModel } from "./useBoard.ts";
 
 export const COLUMN_DROP_PREFIX = "col:";
@@ -81,8 +80,8 @@ export function shouldStartDrag(target: EventTarget | null): boolean {
 }
 
 /** what the drag table needs to know about the card in the air */
-export function moveContext(job: WebJob | undefined): MoveContext {
-  return job === undefined ? {} : { opened: isOpened(job), state: columnFor(job.state) };
+export function moveContext(card: WebCard | undefined): MoveContext {
+  return card === undefined ? {} : { opened: card.opened, state: columnFor(card.state) };
 }
 
 export function useBoardSensors() {
@@ -123,7 +122,7 @@ const closestColumnByX: CollisionDetection = ({ collisionRect, droppableContaine
 
 interface Override {
   column: Column;
-  slugs: string[];
+  ids: number[];
   /** the POST has answered; the next payload decides whether to drop it */
   settled: boolean;
   /** the payload in hand when it settled — a newer one is a verdict */
@@ -135,19 +134,19 @@ interface Override {
 
 interface Submitting {
   key: string;
-  job: WebJob;
+  card: WebCard;
 }
 
 export interface DragReorderOptions {
   board: BoardModel;
-  /** blocked → working: open the job overlay instead of writing anything */
-  onOpenJob: (slug: string) => void;
+  /** blocked → working: open the card's overlay instead of writing anything */
+  onOpenJob: (key: string) => void;
   onToast?: (message: string) => void;
 }
 
 export interface DragReorderModel {
   activeKey: string | null;
-  activeJob: WebJob | null;
+  activeJob: WebCard | null;
   /** the column in the air, when the drag is a column's */
   activeColumn: Column | null;
   /** every column in display order, an in-flight column move applied */
@@ -160,8 +159,8 @@ export interface DragReorderModel {
   onDragOver: (e: DragOverEvent) => void;
   onDragEnd: (e: DragEndEvent) => void;
   onDragCancel: () => void;
-  /** a column's jobs with the optimistic override and in-flight submits applied */
-  orderJobs: (column: Column, jobs: WebJob[]) => WebJob[];
+  /** a column's cards with the optimistic override and in-flight submits applied */
+  orderJobs: (column: Column, cards: WebCard[]) => WebCard[];
   isTarget: (to: DropColumn) => boolean;
   submittingKeys: ReadonlySet<string>;
 }
@@ -184,7 +183,7 @@ export function useDragReorder({
   boardRef.current = board.board;
   const activeRef = useRef<{ key: string; from: Column } | null>(null);
 
-  const { byKey, byColumn, archived, setDragging, refetch, mutate } = board;
+  const { byKey, byColumn, archived, setDragging, refetch, mutate, slug } = board;
 
   const columns = columnOverride ?? board.columns;
   const columnsRef = useRef(columns);
@@ -199,10 +198,10 @@ export function useDragReorder({
 
   const columnOf = useMemo(() => {
     const m = new Map<string, DropColumn>();
-    for (const [c, jobs] of Object.entries(byColumn) as [Column, WebJob[]][]) {
-      for (const j of jobs) m.set(jobKey(j), c);
+    for (const [c, cards] of Object.entries(byColumn) as [Column, WebCard[]][]) {
+      for (const card of cards) m.set(cardKey(card), c);
     }
-    for (const j of archived) m.set(jobKey(j), ARCHIVED);
+    for (const card of archived) m.set(cardKey(card), ARCHIVED);
     return m;
   }, [byColumn, archived]);
 
@@ -217,28 +216,28 @@ export function useDragReorder({
   );
 
   const orderJobs = useCallback(
-    (column: Column, jobs: WebJob[]): WebJob[] => {
-      let out = jobs;
+    (column: Column, cards: WebCard[]): WebCard[] => {
+      let out = cards;
       if (override && override.column === column) {
-        const bySlug = new Map(jobs.map((j) => [j.slug, j] as const));
-        const ordered: WebJob[] = [];
-        for (const s of override.slugs) {
-          const j = bySlug.get(s);
-          if (j) {
-            ordered.push(j);
-            bySlug.delete(s);
+        const byId = new Map(cards.map((c) => [c.id, c] as const));
+        const ordered: WebCard[] = [];
+        for (const id of override.ids) {
+          const c = byId.get(id);
+          if (c) {
+            ordered.push(c);
+            byId.delete(id);
           }
         }
-        for (const j of jobs) if (bySlug.has(j.slug)) ordered.push(j);
+        for (const c of cards) if (byId.has(c.id)) ordered.push(c);
         out = ordered;
       }
       if (submitting.length > 0) {
         if (column === "draft") {
-          out = out.filter((j) => !submittingKeys.has(jobKey(j)));
+          out = out.filter((c) => !submittingKeys.has(cardKey(c)));
         } else if (column === "working") {
           // de-dupe: the server may already list it as working
-          const add = submitting.filter((s) => !out.some((j) => jobKey(j) === s.key));
-          if (add.length > 0) out = [...add.map((s) => s.job).reverse(), ...out];
+          const add = submitting.filter((s) => !out.some((c) => cardKey(c) === s.key));
+          if (add.length > 0) out = [...add.map((s) => s.card).reverse(), ...out];
         }
       }
       return out;
@@ -251,9 +250,9 @@ export function useDragReorder({
     if (!override || !override.settled) return;
     const incoming = board.board;
     if (incoming === override.at) return;
-    const order = columnSlugs(incoming?.jobs ?? [], override.column);
+    const order = columnIds(incoming?.threads ?? [], override.column);
     const agrees =
-      order.length === override.slugs.length && order.every((s, i) => s === override.slugs[i]);
+      order.length === override.ids.length && order.every((id, i) => id === override.ids[i]);
     if (agrees) {
       setOverride(null);
       return;
@@ -285,13 +284,13 @@ export function useDragReorder({
       if (oldIdx < 0 || newIdx < 0 || oldIdx === newIdx) return;
       const next = arrayMove(current, oldIdx, newIdx);
       setColumnOverride(next);
-      const err = await mutate(() => reorderColumns(next));
+      const err = await mutate(() => reorderColumns(slug, next));
       if (err) {
         setColumnOverride(null);
         onToast?.(`move column failed: ${err.message} — reverted`);
       }
     },
-    [mutate, onToast],
+    [mutate, onToast, slug],
   );
 
   const onDragStart = useCallback(
@@ -325,28 +324,28 @@ export function useDragReorder({
   const commitReorder = useCallback(
     async (column: Column, key: string, overId: UniqueIdentifier | undefined) => {
       const ordered = orderJobs(column, byColumn[column] ?? []);
-      const oldIdx = ordered.findIndex((j) => jobKey(j) === key);
+      const oldIdx = ordered.findIndex((c) => cardKey(c) === key);
       const newIdx =
         parseColumnDropId(overId) !== null
           ? ordered.length - 1
-          : ordered.findIndex((j) => jobKey(j) === String(overId));
+          : ordered.findIndex((c) => cardKey(c) === String(overId));
       if (oldIdx < 0 || newIdx < 0) {
         await refetch();
         return;
       }
       if (oldIdx === newIdx) return;
 
-      const slugs = arrayMove(ordered, oldIdx, newIdx).map((j) => j.slug);
-      const predicted = predictReorderedJobs(boardRef.current?.jobs ?? [], column, slugs);
+      const ids = arrayMove(ordered, oldIdx, newIdx).map((c) => c.id);
+      const predicted = predictReorderedCards(boardRef.current?.threads ?? [], column, ids);
       if (predicted === null) {
         // the client's picture disagrees with itself — go pessimistic
-        await mutate(() => reorderColumn(column, slugs));
+        await mutate(() => reorderColumn(slug, column, ids));
         return;
       }
 
-      setOverride({ column, slugs, settled: false, at: undefined, disagreements: 0 });
+      setOverride({ column, ids, settled: false, at: undefined, disagreements: 0 });
       try {
-        await reorderColumn(column, slugs);
+        await reorderColumn(slug, column, ids);
         setOverride((o) =>
           o !== null && o.column === column && !o.settled
             ? { ...o, settled: true, at: boardRef.current }
@@ -359,7 +358,7 @@ export function useDragReorder({
         await refetch();
       }
     },
-    [byColumn, mutate, onToast, orderJobs, refetch],
+    [byColumn, mutate, onToast, orderJobs, refetch, slug],
   );
 
   const onDragEnd = useCallback(
@@ -373,12 +372,13 @@ export function useDragReorder({
       }
       if (active === null) return;
       const to = resolveOver(e.over?.id);
-      const job = byKey.get(active.key);
-      if (to === null || job === undefined) {
+      const card = byKey.get(active.key);
+      if (to === null || card === undefined) {
         void refetch();
         return;
       }
-      const move = resolveMove(active.from, to, moveContext(job));
+      const ref = { slug, thread: card.id };
+      const move = resolveMove(active.from, to, moveContext(card));
       if (move === null) {
         void refetch();
         return;
@@ -388,30 +388,30 @@ export function useDragReorder({
         return;
       }
       if (move.kind === "open") {
-        onOpenJob(job.slug);
+        onOpenJob(active.key);
         void refetch();
         return;
       }
       if (move.endpoint === SUBMIT_ENDPOINT) {
         if (submittingKeys.has(active.key)) {
-          onToast?.(`${job.slug} is already starting`);
+          onToast?.(`${card.name} is already starting`);
           void refetch();
           return;
         }
-        setSubmitting((prev) => [...prev, { key: active.key, job }]);
-        void mutate(() => move.run(job.slug))
+        setSubmitting((prev) => [...prev, { key: active.key, card }]);
+        void mutate(() => move.run(ref))
           .then((err) => {
             // a 409 carries the reason; the card has returned to DRAFT
-            if (err) onToast?.(`${job.slug}: ${err.message}`);
+            if (err) onToast?.(`${card.name}: ${err.message}`);
           })
           .finally(() => setSubmitting((prev) => prev.filter((s) => s.key !== active.key)));
         return;
       }
-      void mutate(() => move.run(job.slug)).then((err) => {
-        if (err) onToast?.(`${job.slug}: ${err.message}`);
+      void mutate(() => move.run(ref)).then((err) => {
+        if (err) onToast?.(`${card.name}: ${err.message}`);
       });
     },
-    [byKey, commitColumnMove, commitReorder, finishDrag, mutate, onOpenJob, onToast, refetch, resolveOver, submittingKeys],
+    [byKey, commitColumnMove, commitReorder, finishDrag, mutate, onOpenJob, onToast, refetch, resolveOver, slug, submittingKeys],
   );
 
   const onDragCancel = useCallback(() => {

@@ -1,7 +1,7 @@
 import type { CSSProperties, ReactNode } from "react";
 
 import type { Column as ColumnKey } from "../../lib/columns.ts";
-import type { WebJob } from "../../lib/types.ts";
+import type { WebCard } from "../../lib/types.ts";
 import { SortableColumn, useColumnDrop, useColumnJobs, useSortableColumn } from "./DragProvider.tsx";
 
 export interface ColumnProps {
@@ -10,8 +10,8 @@ export interface ColumnProps {
   label: string;
   /** the head's title; the label, as a plain heading, by default */
   title?: ReactNode;
-  jobs: WebJob[];
-  renderCard(job: WebJob): ReactNode;
+  jobs: WebCard[];
+  renderCard(card: WebCard): ReactNode;
   head?: ReactNode;
   footer?: ReactNode;
   onNewJob(): void;
@@ -75,8 +75,8 @@ export function BoardColumn({
       </div>
       <div className="col-cards">
         {col === "draft" ? (
-          <button className="btn-new" id="new-job" onClick={onNewJob}>
-            + NEW JOB
+          <button className="btn-new" id="new-job" title="a new thread on this project — ⌘N" onClick={onNewJob}>
+            + NEW THREAD
           </button>
         ) : null}
         {ordered.length ? (

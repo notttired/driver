@@ -1,48 +1,46 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { ESC_PRIORITY, useEscapeLayer } from "../../hooks/useEscapeStack.ts";
-import { searchPalette, type PaletteItem } from "../../lib/palette.ts";
-import type { WebJob, WebLane } from "../../lib/types.ts";
+import { searchPalette, type PaletteItem, type PaletteSource } from "../../lib/palette.ts";
 
 export interface PalettePick {
-  /** the board key of the job to open */
-  key: string;
-  /** the tab to open it on: a thread id, 0 for the job's first */
+  /** the card to open, by its thread; 0 when the pick is a project */
   thread: number;
+  /** the project to switch to; "" when the pick is a card */
+  project: string;
 }
 
-export interface CommandPaletteProps {
+export interface CommandPaletteProps extends PaletteSource {
   open: boolean;
-  jobs: readonly WebJob[];
-  lanes: readonly WebLane[];
   onPick: (pick: PalettePick) => void;
-  /** ⌘-Enter: open the job's directory in the editor instead */
+  /** ⌘-Enter: open the project's folder in the editor instead */
   onOpenDir: (slug: string) => void;
   onClose: () => void;
 }
 
 /**
  * ⌘K: a popup over everything with one box to type in and, beneath it, every
- * pane on the board — each job and each of its threads — with its status,
- * narrowing to what the typed words are found in (lib/palette.ts: names,
- * slugs, directories, columns, states, tabs' issues and PRs, models, tools, thread names).
- * ↑↓ move, Enter opens the pane, ⌘-Enter opens the job's directory in the
- * editor, Escape or the scrim closes. Mounted only while open, so opening is
- * a fresh box every time.
+ * card of the project in view and every other open project, each with its
+ * status, narrowing to what the typed words are found in (lib/palette.ts:
+ * names, columns, states, issues and PRs, models, tools, a project's label
+ * and folder). ↑↓ move, Enter opens the card or switches to the project,
+ * ⌘-Enter opens the project's folder in the editor, Escape or the scrim
+ * closes. Mounted only while open, so opening is a fresh box every time.
  */
-export function CommandPalette({ open, jobs, lanes, onPick, onOpenDir, onClose }: CommandPaletteProps) {
+export function CommandPalette({ open, onClose, ...rest }: CommandPaletteProps) {
   useEscapeLayer(open, ESC_PRIORITY.palette, onClose);
   if (!open) return null;
-  return <Palette jobs={jobs} lanes={lanes} onPick={onPick} onOpenDir={onOpenDir} onClose={onClose} />;
+  return <Palette onClose={onClose} {...rest} />;
 }
 
-function Palette({ jobs, lanes, onPick, onOpenDir, onClose }: Omit<CommandPaletteProps, "open">) {
+function Palette({ cards, lanes, projects, project, onPick, onOpenDir, onClose }: Omit<CommandPaletteProps, "open">) {
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLOListElement | null>(null);
-  const items = useMemo(() => searchPalette(jobs, lanes, query), [jobs, lanes, query]);
-  const total = useMemo(() => searchPalette(jobs, lanes, "", Infinity).length, [jobs, lanes]);
+  const src = useMemo(() => ({ cards, lanes, projects, project }), [cards, lanes, projects, project]);
+  const items = useMemo(() => searchPalette(src, query), [src, query]);
+  const total = useMemo(() => searchPalette(src, "", Infinity).length, [src]);
   const at = Math.min(cursor, Math.max(items.length - 1, 0));
   const current = items[at];
 
@@ -54,7 +52,7 @@ function Palette({ jobs, lanes, onPick, onOpenDir, onClose }: Omit<CommandPalett
   }, [at, items]);
 
   const pick = (item: PaletteItem) => {
-    onPick({ key: item.jobKey, thread: item.thread });
+    onPick({ thread: item.thread, project: item.project });
     onClose();
   };
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -71,7 +69,7 @@ function Palette({ jobs, lanes, onPick, onOpenDir, onClose }: Omit<CommandPalett
         e.preventDefault();
         if (!current) return;
         if (e.metaKey) {
-          onOpenDir(current.slug);
+          onOpenDir(current.project || project);
           onClose();
         } else pick(current);
         break;
@@ -99,7 +97,7 @@ function Palette({ jobs, lanes, onPick, onOpenDir, onClose }: Omit<CommandPalett
             aria-expanded="true"
             aria-controls="palette-list"
             aria-activedescendant={current ? `pal-${current.key}` : undefined}
-            placeholder="jump to a pane — by name, directory, column, status, link, thread…"
+            placeholder="jump to a thread or a project — by name, column, status, link, model…"
             autoComplete="off"
             spellCheck={false}
             value={query}
@@ -144,9 +142,9 @@ function Palette({ jobs, lanes, onPick, onOpenDir, onClose }: Omit<CommandPalett
         <div className="pal-foot">
           <span>↑↓ move</span>
           <span>⏎ open</span>
-          <span>⌘⏎ open dir in editor</span>
+          <span>⌘⏎ open folder in editor</span>
           <span>esc close</span>
-          <span className="pal-count">{query.trim() ? `${items.length} of ${total} panes` : `${total} panes`}</span>
+          <span className="pal-count">{query.trim() ? `${items.length} of ${total} rows` : `${total} rows`}</span>
         </div>
       </div>
     </div>

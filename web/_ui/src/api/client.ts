@@ -6,18 +6,14 @@ import type {
   AddLaneResult,
   BrowserContext,
   BrowserProbeResult,
-  CreateJobBody,
   FoldersProbeResult,
   DirsResponse,
-  ForkJobBody,
   HealthResponse,
-  JobForm,
   ModelsResponse,
   OkResponse,
-  OpenThreadResult,
-  RenameResult,
-  SaveFormResult,
+  ProjectResult,
   SettingsInfo,
+  ThreadResult,
   WebBoard,
   WebConversation,
 } from "../lib/types.ts";
@@ -102,10 +98,8 @@ export async function postJSON<T = OkResponse>(
 export const fetchHealth = (signal?: AbortSignal) =>
   getJSON<HealthResponse>("/api/health", signal);
 
-export const fetchBoard = (signal?: AbortSignal) => getJSON<WebBoard>("/api/board", signal);
-
-export const fetchJobForm = (slug: string, signal?: AbortSignal) =>
-  getJSON<JobForm>(`/api/job/form?slug=${encodeURIComponent(slug)}`, signal);
+export const fetchBoard = (project: string, signal?: AbortSignal) =>
+  getJSON<WebBoard>(`/api/board?project=${encodeURIComponent(project)}`, signal);
 
 export const fetchDirs = (q: string, signal?: AbortSignal) =>
   getJSON<DirsResponse>(`/api/dirs?q=${encodeURIComponent(q)}`, signal);
@@ -113,18 +107,21 @@ export const fetchDirs = (q: string, signal?: AbortSignal) =>
 export const fetchModels = (signal?: AbortSignal) =>
   getJSON<ModelsResponse>("/api/models", signal);
 
+/** The record of a thread's conversation: your messages and pi's final answers. */
+export const fetchConversation = (slug: string, thread: number, signal?: AbortSignal) =>
+  getJSON<WebConversation>(`/api/job/conversation?slug=${encodeURIComponent(slug)}&thread=${thread}`, signal);
 
-/** The record of a job's conversation: your messages and pi's final answers.
- *  thread 0 (or absent) is the job's first tab; else that thread's. */
-export const fetchConversation = (slug: string, thread = 0, signal?: AbortSignal) =>
-  getJSON<WebConversation>(`/api/job/conversation?slug=${encodeURIComponent(slug)}${thread ? `&thread=${thread}` : ""}`, signal);
+// ---------------------------------------------- thread state transitions
 
-// ------------------------------------------------- job state transitions
+export interface CardRef {
+  slug: string;
+  thread: number;
+}
 
-const slugAction =
+const cardAction =
   (path: string, opts?: PostOptions) =>
-  (slug: string): Promise<OkResponse> =>
-    postJSON<OkResponse>(path, { slug }, opts);
+  ({ slug, thread }: CardRef): Promise<OkResponse> =>
+    postJSON<OkResponse>(path, { slug, thread }, opts);
 
 /** The submit URL. The drag table and the overlay's start button both post
  *  it, and the drag hook tells the submit apart from every other post by this
@@ -137,51 +134,70 @@ export const SUBMIT_TIMEOUT_MS = 60_000;
 
 /** START a draft: the server spawns tmux + pi before answering (seconds),
  *  and refuses with a 409 whose body carries the reason. */
-export const queueJob = slugAction(SUBMIT_ENDPOINT, { timeoutMs: SUBMIT_TIMEOUT_MS });
-export const stopJob = slugAction("/api/stop");
-export const doneJob = slugAction("/api/done");
+export const startThread = cardAction(SUBMIT_ENDPOINT, { timeoutMs: SUBMIT_TIMEOUT_MS });
+export const stopThread = cardAction("/api/stop");
+export const doneThread = cardAction("/api/done");
 /** "cancel": kill the session, back to draft. */
-export const killJob = slugAction("/api/kill");
-export const reactivateJob = slugAction("/api/reactivate", { timeoutMs: SUBMIT_TIMEOUT_MS });
-export const retryJob = slugAction("/api/retry", { timeoutMs: SUBMIT_TIMEOUT_MS });
-export const archiveJob = slugAction("/api/archive");
-export const reviewJob = (slug: string, thread: number) => postJSON<OkResponse>("/api/review", { slug, thread });
-export const watchJob = (slug: string, thread: number) => postJSON<OkResponse>("/api/watch", { slug, thread });
-export const unarchiveJob = slugAction("/api/unarchive");
-export const deleteJob = slugAction("/api/delete");
-/** ⌘-click on a card (or the overlay's dir): open the job's directory in the editor — VS Code unless DRIVER_EDITOR says otherwise. */
-export const openJobDir = slugAction("/api/job/open");
-/** the operator is looking at a tab of the job (thread 0: its first): takes that tab's ring, and the card's own, off */
-export const seenJob = (slug: string, thread: number) => postJSON<OkResponse>("/api/job/seen", { slug, thread });
+export const killThread = cardAction("/api/kill");
+export const reactivateThread = cardAction("/api/reactivate", { timeoutMs: SUBMIT_TIMEOUT_MS });
+export const retryThread = cardAction("/api/retry", { timeoutMs: SUBMIT_TIMEOUT_MS });
+export const archiveThread = cardAction("/api/archive");
+export const reviewThread = cardAction("/api/review");
+export const watchThread = cardAction("/api/watch");
+export const unarchiveThread = cardAction("/api/unarchive");
+export const deleteThread = cardAction("/api/delete");
+/** the operator is looking at the card: takes its ring off */
+export const seenThread = cardAction("/api/job/seen");
+/** ⌘-click on a card (or the overlay's dir): open the project's folder in the editor — VS Code unless DRIVER_EDITOR says otherwise. */
+export const openProjectDir = (slug: string) => postJSON<OkResponse>("/api/job/open", { slug });
 
-export const reorderColumn = (column: Column, slugs: readonly string[]) =>
-  postJSON<OkResponse>("/api/reorder", { column, slugs });
+export const reorderColumn = (slug: string, column: Column, threads: readonly number[]) =>
+  postJSON<OkResponse>("/api/reorder", { slug, column, threads });
 
-/** The board's full column order, state columns and lanes alike. */
-export const reorderColumns = (columns: readonly Column[]) =>
-  postJSON<OkResponse>("/api/columns", { columns });
+/** The project's full column order, state columns and lanes alike. */
+export const reorderColumns = (slug: string, columns: readonly Column[]) =>
+  postJSON<OkResponse>("/api/columns", { slug, columns });
 
 // ---------------------------------------------------------------- threads
 
 const THREAD_ENDPOINT = "/api/job/thread";
 
-/** Open a thread on the job: a copy of thread `from`'s conversation (0 = the
- *  first tab's) with a pi of its own, named `name`. */
-export const openThread = (slug: string, from: number, name: string) =>
-  postJSON<OpenThreadResult>(THREAD_ENDPOINT, { slug, op: "open", from, name }, { timeoutMs: SUBMIT_TIMEOUT_MS });
-export const closeThread = (slug: string, id: number) => postJSON<OkResponse>(THREAD_ENDPOINT, { slug, op: "close", id });
-export const stopThread = (slug: string, id: number) => postJSON<OkResponse>(THREAD_ENDPOINT, { slug, op: "stop", id });
-export const retryThread = (slug: string, id: number) =>
-  postJSON<OkResponse>(THREAD_ENDPOINT, { slug, op: "retry", id }, { timeoutMs: SUBMIT_TIMEOUT_MS });
-export const renameThread = (slug: string, id: number, name: string) =>
-  postJSON<OkResponse>(THREAD_ENDPOINT, { slug, op: "rename", id, name });
-export const restoreThread = (slug: string) =>
-  postJSON<OpenThreadResult>(THREAD_ENDPOINT, { slug, op: "restore" }, { timeoutMs: SUBMIT_TIMEOUT_MS });
-export const orderThreads = (slug: string, order: readonly number[]) =>
-  postJSON<OkResponse>(THREAD_ENDPOINT, { slug, op: "order", order });
+export const newThread = (slug: string, name: string, model: string) =>
+  postJSON<ThreadResult>(THREAD_ENDPOINT, { slug, op: "new", name, model }, { timeoutMs: SUBMIT_TIMEOUT_MS });
+export const forkThread = ({ slug, thread }: CardRef, name: string) =>
+  postJSON<ThreadResult>(THREAD_ENDPOINT, { slug, op: "fork", id: thread, name }, { timeoutMs: SUBMIT_TIMEOUT_MS });
+export const renameThread = ({ slug, thread }: CardRef, name: string) =>
+  postJSON<OkResponse>(THREAD_ENDPOINT, { slug, op: "rename", id: thread, name });
+export const setThreadModel = ({ slug, thread }: CardRef, model: string) =>
+  postJSON<OkResponse>(THREAD_ENDPOINT, { slug, op: "model", id: thread, model });
 
-/** Put text into a pane's pi editor, nothing sent (thread 0: the job's first tab). */
-export const pasteIntoJob = (slug: string, thread: number, text: string) =>
+// --------------------------------------------------------------- projects
+
+const PROJECT_ENDPOINT = "/api/project";
+
+export interface NewProject {
+  name?: string;
+  dir?: string;
+  model?: string;
+  like?: string;
+}
+
+export interface ProjectEdit {
+  name?: string;
+  label?: string;
+  color?: string;
+  model?: string;
+}
+
+export const createProject = (body: NewProject) => postJSON<ProjectResult>(PROJECT_ENDPOINT, { op: "create", ...body });
+export const editProject = (slug: string, edit: ProjectEdit) => postJSON<ProjectResult>(PROJECT_ENDPOINT, { op: "edit", slug, ...edit });
+export const orderProjects = (order: readonly string[]) => postJSON<OkResponse>(PROJECT_ENDPOINT, { op: "order", order });
+export const closeProject = (slug: string) => postJSON<ProjectResult>(PROJECT_ENDPOINT, { op: "close", slug });
+export const reopenProject = (slug?: string) =>
+  postJSON<ProjectResult>(PROJECT_ENDPOINT, { op: "reopen", slug: slug ?? "" }, { timeoutMs: SUBMIT_TIMEOUT_MS });
+
+/** Put text into a thread's pi editor, nothing sent. */
+export const pasteIntoThread = ({ slug, thread }: CardRef, text: string) =>
   postJSON<OkResponse>("/api/job/paste", { slug, thread, text });
 
 /** The browser's front tab as a paste for pi. */
@@ -200,51 +216,26 @@ export const openSystemPane = (pane: "full-disk-access" | "files" | "automation"
 
 // ------------------------------------------------------------------ lanes
 
-export const addLane = (name: string) => postJSON<AddLaneResult>("/api/lanes", { op: "add", name });
+export const addLane = (slug: string, name: string) => postJSON<AddLaneResult>("/api/lanes", { slug, op: "add", name });
 
-export const renameLane = (id: number, name: string) =>
-  postJSON<OkResponse>("/api/lanes", { op: "rename", id, name });
+export const renameLane = (slug: string, id: number, name: string) =>
+  postJSON<OkResponse>("/api/lanes", { slug, op: "rename", id, name });
 
-export const removeLane = (id: number) => postJSON<OkResponse>("/api/lanes", { op: "remove", id });
+export const removeLane = (slug: string, id: number) => postJSON<OkResponse>("/api/lanes", { slug, op: "remove", id });
 
 /** The lane endpoint; the drag table posts it for every drop into or out of a lane. */
 export const LANE_ENDPOINT = "/api/job/lane";
 
-/** Park a job in a lane; 0 returns it to the column its state names. */
-export const setJobLane = (slug: string, lane: number) => postJSON<OkResponse>(LANE_ENDPOINT, { slug, lane });
+/** Park a card in a lane; 0 returns it to the column its state names. */
+export const setCardLane = ({ slug, thread }: CardRef, lane: number) => postJSON<OkResponse>(LANE_ENDPOINT, { slug, thread, lane });
 
-// ------------------------------------------------------------ job fields
+// ----------------------------------------------------------- card fields
 
-export const setJobColor = (slug: string, color: string) =>
-  postJSON<OkResponse>("/api/job/color", { slug, color });
+export const setCardColor = ({ slug, thread }: CardRef, color: string) =>
+  postJSON<OkResponse>("/api/job/color", { slug, thread, color });
 
-export const renameJob = (slug: string, to: string, name: string) =>
-  postJSON<RenameResult>("/api/job/rename", { slug, to, name });
-
-export const fetchJobNotes = (slug: string, signal?: AbortSignal) =>
+export const fetchProjectNotes = (slug: string, signal?: AbortSignal) =>
   getJSON<{ text: string }>(`/api/job/notes?slug=${encodeURIComponent(slug)}`, signal);
 
-export const saveJobNotes = (slug: string, text: string) =>
+export const saveProjectNotes = (slug: string, text: string) =>
   postJSON<OkResponse>("/api/job/notes", { slug, text });
-
-// ------------------------------------------------------------- the editor
-
-export interface SaveFormBody {
-  slug: string;
-  dir: string;
-  model: string;
-  /** echo the loaded mtime for the optimistic lock; 0 skips it */
-  mtime: number;
-}
-
-export const saveJobForm = (body: SaveFormBody) =>
-  postJSON<SaveFormResult>("/api/job/saveform", body);
-
-/** Make a not-started draft; queueJob then opens pi in it. */
-export const createJob = (body: CreateJobBody) => postJSON<JobForm>("/api/job/create", body);
-
-/** Copy a job — its conversation, notes, links, directory and model — as a new
- *  job in the same column. An open job's copy gets its own pi, so this can
- *  take as long as a start. */
-export const forkJob = (body: ForkJobBody) =>
-  postJSON<JobForm>("/api/job/fork", body, { timeoutMs: SUBMIT_TIMEOUT_MS });

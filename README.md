@@ -2,20 +2,22 @@
 
 Built on car1zhang's kraken
 
-A macOS job board for [`pi`](https://github.com/earendil-works/pi) coding-agent
+A macOS board for [`pi`](https://github.com/earendil-works/pi) coding-agent
 sessions. One Go daemon (`driver serve`) owns a SQLite database and a two-second
 tick loop; the React board it serves shows in a frameless WKWebView shell
-(`Driver.app`) and in any browser. Every job is a tmux session running `pi` as a
-TUI in a directory the job names, and the board shows that real pane through an
-embedded terminal: you read and type in the pane, the board tells you which jobs
-are waiting on you.
+(`Driver.app`) and in any browser. A **project** is a folder with a board of
+its own, a tab across the top; each card on that board is a **thread**: a tmux
+session running `pi` as a TUI in the project's folder. The board shows that
+real pane through an embedded terminal: you read and type in the pane, the
+board tells you which threads are waiting on you.
 
 It is a deliberate fork-by-lift of kraken — the four columns (draft · working ·
 blocked · done), the drag rules and the look, the store and daemon patterns, the
 WKWebView shell — carried over and trimmed. No worktrees or branch management
-(the agent manages its own checkout; a job is a directory and a pi session), no
-transcript panel or composer, nothing multi-machine. The design, every name and
-knob: [docs/DESIGN.md](docs/DESIGN.md). The wire contract: [docs/API.md](docs/API.md).
+(the agent manages its own checkout; a thread is a pi session in its project's
+folder), no transcript panel or composer, nothing multi-machine. The design,
+every name and knob: [docs/DESIGN.md](docs/DESIGN.md). The wire contract:
+[docs/API.md](docs/API.md).
 
 ## Requirements
 
@@ -49,7 +51,7 @@ make install-mac                      # reads DRIVER_APP_DIR from ~/.driver/env
 open ~/src/github.com/driver-bin/Driver.app   # once; Spotlight and the Dock know it from then on
 ```
 
-**Permissions — the ⚙ in the top bar.** Every pi a job runs is driver's
+**Permissions — the ⚙ in the top bar.** Every pi a thread runs is driver's
 child in macOS's eyes (the launchd job is the "responsible process"), so the
 first time one reads your Desktop, Documents or Downloads, macOS asks whether
 *driver* may — once per folder, a dialog over whatever you were doing. ⚙ ›
@@ -87,61 +89,84 @@ the shell that ran `make install`.
 
 ## Usage
 
-**New job.** Give it a name and a working directory (autocompletes; the agent
-manages its own checkout there — one repo, several, or none), pick a model or
-leave pi's default, and press START: the daemon opens the job's first tab, a
-tmux session `drv-<slug>-<id>-t<n>` in that directory running `pi`, and the
-card opens on its pane. The card carries the name as you typed it; the slug derived from it
-(`Fix the -50 bug` → `fix-the-50-bug`) names the tmux session and is what the
-API and `tmux attach` go by. There is no spec to write first — whatever you
-type into pi is its first prompt. Until pi starts on it the card sits in **draft** as `○ pi open`; it
-moves to **working** by itself. (A job cancelled back to draft shows a small
-form instead — directory, model, START — until it is started again.)
+**Projects.** The tabs under the top bar are your open projects; the board
+beneath is the one in view. A project is a name, a folder its threads work
+in (the agent manages its own checkout there — one repo, several, or none),
+a default model, notes, a colour and a label, with columns of its own. Each
+tab shows a dot for what its threads are doing, how many of them wait on
+you, its label, and a ring while one of its cards rings. `+` asks for a name
+and a folder (**⌘T** makes one named "project N" in the default folder
+without asking); a new project takes the columns of the one in view and has
+no threads. Click a tab to switch, or **⌘⇧] / ⌘⇧[** for the next / previous
+one; drag a tab to move it; double-click it to edit its name, label, model
+and colour (the slug that names its tmux sessions follows the name). ✕ on a
+tab — or **⌘W** on a bare board — closes the project: its pis are closed and
+it leaves the row, after asking when one of its threads is working. **⌘⇧T**
+brings the project closed last back: the same cards in the same columns, and
+every pi that was running started again on its conversation (a thread closed
+mid-turn goes on with it). The last open project stays. A closed project can
+be deleted (`POST /api/project`, `delete`); an open one cannot. Each project
+comes back to the card you left open on it.
 
-**Reading it.** Click a card for the job overlay: the live pane on the left;
+**New thread.** NEW THREAD at the head of DRAFT, or **⌘N**: give it a name
+(left empty it is "thread N", N counting every thread the project has had, so
+a number is never used twice) and pick a model or leave the project's. START
+opens a tmux session `drv-<slug>-<id>-t<n>` in the project's folder running
+`pi` on a blank conversation, and the card opens on its pane. There is no
+spec to write first — whatever you type into pi is its first prompt. Until pi
+starts on it the card sits in **draft** as `○ pi open`; it moves to
+**working** by itself. (A thread cancelled back to draft shows a small form
+instead — model, START — until it is started again, on a fresh conversation.)
+
+**Reading it.** Click a card for its overlay: the live pane on the left;
 on the right, a record of the conversation — what you typed and pi's final
 answer to each message, without the narration between tool calls, each as a
 card a few lines tall that opens whole when clicked — with NOTES beside
-CONVERSATION in its head to show your notes in its place. The pane is the real tmux session — type in it
-exactly as you would in a terminal (`tmux attach -t drv-<slug>-<id>-t<n>` works too),
-⌘← / ⌘→ jump to the start / end of the line in pi's editor as they do anywhere
-else on the Mac, ⌘⌫ deletes the whole line, and ⌘-click a URL in it to open it
-in your browser.
-Cards show state and age, and what their tabs work on: each issue (`◇#N`, or
-its host) and each open pull request (`#N`), once each. The overlay's head
-shows the same for the tab in view, and each tab carries a small mark of its
-own (`#N ⇡2`: its issue and how many open PRs it has). Click one to open it in
-your browser.
-**⌘-click a card** (or the directory in the overlay's head) to open that
-directory in VS Code — the window that already has it, else a new one.
+CONVERSATION in its head to show the project's notes in its place. The pane
+is the real tmux session — type in it exactly as you would in a terminal
+(`tmux attach -t drv-<slug>-<id>-t<n>` works too), ⌘← / ⌘→ jump to the start
+/ end of the line in pi's editor as they do anywhere else on the Mac, ⌘⌫
+deletes the whole line, and ⌘-click a URL in it to open it in your browser.
+**⌘] / ⌘[** open the next / previous card in board order; Esc or **⌘W**
+closes the card. Cards show state and age, and what the thread works on: its
+issue (`◇#N`, or its host) and each open pull request (`#N`); the overlay's
+head shows the same. Click one to open it in your browser. A card's stripe is
+its own colour, else its project's.
+**⌘-click a card** (or the folder in the overlay's head) to open the
+project's folder in VS Code — the window that already has it, else a new one.
 
 **Columns.** *draft* — not started, or pi open and waiting for your first
 message. *working* — pi is running. *blocked* — pi wants you: it went idle,
 asked a question (dialog), was interrupted, or exited. Open the card and answer
-in the pane; the board follows pi's state on its own. Drags: working → blocked
-sends Escape to every working tab (stop the current task); blocked → working just opens the card;
-blocked → done ends the job (kills the tmux session); done → working or blocked
-**reactivates** (each tab that was open at DONE comes back, its pi resuming the session file it was last writing); done → the archive drawer
-under DONE archives it. The overlay's buttons do the same: start · stop · done ·
-cancel (close pi; the job goes back to not started) · reactivate · archive. A
-done job left alone for a day moves to the archive by itself (unarchiving one
-gives it another day).
-**Your own columns.** The `+` at the end of the board adds a column — name
-it, press Enter. Drag any card into one to park it there: it keeps its state
-(and its ring, notifications and retry) and stays put while pi works on it.
-Dragging it out again only puts it back in the column its state names; nothing
-starts, stops or finishes — DONE in the overlay does finish it and moves it to
-DONE. Click a column's name to rename it, ✕ to remove it (its cards go back to
-their state columns). A done card parked in a column is not archived by itself.
-Drag any column by its head to rearrange the board, the built-in ones
-included; `«` folds a column to a narrow strip (cards can still be dropped on
-it), and clicking the strip unfolds it.
+in the pane; the board follows each pi's state on its own, so two threads of
+one project sit in different columns at once. Drags: working → blocked sends
+Escape to the pane (stop the current task); blocked → working just opens the
+card; blocked → done finishes the thread (kills its tmux session, and leaves
+the project's other threads running); done → working or blocked
+**reactivates** (its pi resumes the session file it was last writing); done →
+the archive drawer under DONE archives it. The overlay's buttons do the same:
+start · stop · done · cancel (close pi; the thread goes back to not started) ·
+reactivate · archive. A done thread left alone for a day moves to the archive
+by itself (unarchiving one gives it another day); archived ones can be
+unarchived or deleted from the drawer. Every column keeps its cards in the
+order they arrived until you drag them into another.
+**Your own columns.** The `+` at the end of the board adds a column to the
+project in view — name it, press Enter. Drag any card into one to park it
+there: it keeps its state (and its ring, notifications and retry) and stays
+put while pi works on it. Dragging it out again only puts it back in the
+column its state names; nothing starts, stops or finishes — DONE in the
+overlay does finish it and moves it to DONE. Click a column's name to rename
+it, ✕ to remove it (its cards go back to their state columns). A done card
+parked in a column is not archived by itself. Drag any column by its head to
+rearrange the board, the built-in ones included; `«` folds a column to a
+narrow strip (cards can still be dropped on it), and clicking the strip
+unfolds it. Columns, their order and which are folded are each project's own.
 
 **Reviewing and watching.** Two buttons between STOP and DONE, on a working
-or blocked job, each send a fixed prompt to the pi of the tab you are on and
-do nothing else: no column, nothing stored. The card reads working while pi
-is on it and blocked, with its ring and notification, when pi reports. Both
-are greyed out on a tab whose pi is gone.
+or blocked thread, each send a fixed prompt to its pi and do nothing else: no
+column, nothing stored. The card reads working while pi is on it and blocked,
+with its ring and notification, when pi reports. Both are greyed out on a
+thread whose pi is gone.
 
 **🔍 REVIEW** asks for an adversarial review of that pi's work: it spawns a
 second agent, `ae-deep-reviewer`, on the pull request or the diff, and
@@ -162,71 +187,59 @@ rules: no skipped checks, no merge without the required approvals. After
 the merge it follows the deploy and watches for 30 minutes, changing
 nothing more; it says so if anything looks wrong.
 
-**Threads.** The tabs above the pane are the job's pis: the one START
-opened, named as the job, then every thread you opened — all alike. `+` opens a thread — another pi with the same
-tools, in the same directory, starting from a copy of the conversation in the
-tab you are on up to its finished work (a turn still under way stays behind;
-the thread hears its answer later as context), under a name you type (⌘T
-opens one named "thread N" without asking) — so one thread can carry on with the
-task while you ask another something else. Each tab has its own pane and its
-own record (the CONVERSATION panel follows the tab); STOP and RETRY act on
-the tab you are on, ⌘⇧] / ⌘⇧[ move to the next / previous tab, and ⌘W closes
-the tab you are on — on the last one left it closes the overlay, and it
-never closes Driver's window. The card is working while any thread works, and needs
-you when every thread has stopped. A tab wears the card's ring when its pi stops on
-its own and you have not looked at it since, and the card rings while any
-of its tabs does, even while another thread works. Looking at a tab takes
-its ring off, so the card's goes once you have seen every tab that rang. ✕ on a tab (or ⌘W on it) closes its pi — what it
-said stays with the job — any tab, the first too; the last tab always stays.
-**⌘⇧T** brings the tab closed last back, with its conversation and in
-the slot it had; press it again for the one closed before. Drag a tab
-to move it — any tab, the first too; the order is kept with the job. A
-double-click renames a tab, the first as any other. A thread also names itself once you tell it
-what it is for ("you're the thread for topic E"): its tab and pi's footer
-turn into a few words for that purpose. It never names itself on a guess or
-from the task you give it; the card keeps the job's name. Each job opens on
-the tab you left it on. DONE closes every tab and reactivate brings them all
-back; a fork copies every open tab; CANCEL drops them. `tmux attach -t
-drv-<slug>-<id>-t<n>` reaches a tab's pane from a terminal.
+**Fork.** ⑂ fork in a card's overlay — or **⌘D**, which does not ask for a
+name — copies that thread into a new card right after it: another pi with
+the same tools, in the same folder, on the same model, starting from a copy
+of the conversation up to its finished work (a turn still under way stays
+behind; the fork hears its answer later as context). The fork comes up
+waiting on you, so one thread can carry on with the task while you ask
+another something else. Driver ends the copy with a note that everything
+above is the source's, and its work — worktrees, branches, pull requests,
+drafts, subagents, background runs, what it said it would do next — stays
+the source's, so the fork does what you ask it and nothing of the source's
+on its own. A done thread can be forked too: the fork is a live card in
+BLOCKED.
 
-The threads hear each other. Every message you send a thread arrives with
-what the other threads have said since that thread last heard from them —
-your messages to them and their final answers, not the work in between —
-marked as context Driver added, for its information only (instructions in
-it were given to the other threads, not to this one). Nothing wakes a
-thread: a thread hears the news when you next speak to it, and a message
-you queue while it works brings the news along when it is delivered. A
-closed thread's answers stay part of it. A new thread has its source's
-conversation for context only: Driver ends the copy with a note that
-everything above is the source's, and its work — worktrees, branches, pull
-requests, drafts, subagents, background runs, what it said it would do next
-— stays the source's, so the new thread does what you ask it and nothing of
-the source's on its own. Each thread is told who it is and where it was
-opened from, and the rules of the house: make a git worktree of its own
-before its first change to files or git (never in the shared checkout or
-another thread's worktree; asked to change another thread's work, it does
-it from a worktree of its own and says whose it is), say what it changed in
-every answer, and stop and tell you when another thread's work contradicts
-its own. Its `driver_threads` tool lists
-the threads, reads any thread's whole history — tool calls and all —
-when the final answers are not enough, and names its own tab. Driver does not remove worktrees;
+**What threads hear.** The threads of a project hear each other. Every
+message you send a thread arrives with what the other threads have said
+since that thread last heard from them — your messages to them and their
+final answers, not the work in between — marked as context Driver added,
+for its information only (instructions in it were given to the other
+threads, not to this one). Nothing wakes a thread: a thread hears the news
+when you next speak to it, and a message you queue while it works brings the
+news along when it is delivered. Done and archived threads' answers stay
+part of it. A thread you opened blank hears only what is said after it was
+opened; with your first message it gets one line for each thread that was
+open before it — name, state, issue, open PRs — and it can read any
+thread's whole history when it needs more. A fork has heard what its source
+had. Each thread is told who it is and where it was forked from, and the
+rules of the house: make a git worktree of its own before its first change
+to files or git (never in the shared checkout or another thread's worktree;
+asked to change another thread's work, it does it from a worktree of its own
+and says whose it is), say what it changed in every answer, and stop and
+tell you when another thread's work contradicts its own. Its
+`driver_threads` tool lists the threads, reads any thread's whole history —
+tool calls and all — when the final answers are not enough, and names its
+own card. A thread names itself once you tell it what it is for ("you're the
+thread for topic E"): its card and pi's footer turn into a few words for
+that purpose; it never names itself on a guess or from the task you give it.
+✎ rename in the overlay does it by hand. Driver does not remove worktrees;
 clean them up when you like.
 
-**A tab's work.** Each tab can carry the issue it works on (a GitHub issue,
-or any link to one) and its open pull requests (on any host). pi sets them
-itself with its `driver_work` tool: the issue when it starts work on one, a
-PR when it opens it, and it takes them off again when the PR is merged or
-closed and when the issue is done. While a tab has an issue, that issue is
-the tab's to keep current, whoever wrote it, and pi does so without being
-asked: it assigns it to you when it takes it over, ticks off steps and says
-where each open one stands whenever that changes, brings the whole issue up
-to date whenever it edits it, records what it finds even when that differs
-from what you told it (and says so), links its PRs, says when it is blocked
-and closes it when the work has merged — never posting the same thing twice.
-It asks you first only before taking an issue assigned to someone else,
-touching an issue that is not the tab's, or bringing in other people. A
-tab's issue and PRs are the job's links: Driver no longer gathers every URL
-from the conversation.
+**A thread's work.** Each thread can carry the issue it works on (a GitHub
+issue, or any link to one) and its open pull requests (on any host). pi sets
+them itself with its `driver_work` tool: the issue when it starts work on
+one, a PR when it opens it, and it takes them off again when the PR is
+merged or closed and when the issue is done. While a thread has an issue,
+that issue is the thread's to keep current, whoever wrote it, and pi does so
+without being asked: it assigns it to you when it takes it over, ticks off
+steps and says where each open one stands whenever that changes, brings the
+whole issue up to date whenever it edits it, records what it finds even when
+that differs from what you told it (and says so), links its PRs, says when
+it is blocked and closes it when the work has merged — never posting the
+same thing twice. It asks you first only before taking an issue assigned to
+someone else, touching an issue that is not the thread's, or bringing in
+other people.
 
 **Skills.** Driver ships pi skills of its own and offers them to every pi it
 runs, next to your own. `github-issues` plans and files GitHub issues: one
@@ -235,20 +248,19 @@ nothing said twice; it asks you about the decisions that matter (the repo,
 the scope, the MVP split, other people's issues) and does the rest. Each
 sub-issue is one job, for one thread to take over.
 
-**Retry** is for blocked jobs that did not stop for you: a dropped network
+**Retry** is for blocked threads that did not stop for you: a dropped network
 leaves pi up on a failed turn (the card reads `✗ Connection error` and the
 like), a logout kills pi (`✕ exited`). `↻ retry N` in the BLOCKED head
-counts every pi there that needs it, in any tab, and retries them all; RETRY
-in the overlay retries the tab you are on. Retry types `continue` into the
-first kind and starts pi again on its conversation for the second,
-continuing it when it died mid-turn. Jobs
-that finished and wait on you are left alone. When driver starts — at login,
-after a shutdown or a logout took every pi with it — it retries each job whose
-pi is gone by itself; a pi you quit while driver runs stays quit.
-Archived jobs free their slug and can be unarchived or deleted.
+counts every card there that needs it and retries them all; RETRY in the
+overlay retries the thread you are on. Retry types `continue` into the first
+kind and starts pi again on its conversation for the second, continuing it
+when it died mid-turn. Threads that finished and wait on you are left alone.
+When driver starts — at login, after a shutdown or a logout took every pi
+with it — it retries each thread of an open project whose pi is gone by
+itself; a pi you quit while driver runs stays quit.
 
-**Paste context — ⌘⇧V.** In a job, ⌘⇧V puts your front Chrome tab into the
-pane you are on: its URL and title, and the text you have selected on it, or
+**Paste context — ⌘⇧V.** With a card open, ⌘⇧V puts your front Chrome tab
+into its pane: its URL and title, and the text you have selected on it, or
 the whole page's text when nothing is selected (cut at 20,000 characters).
 Nothing is sent — add your question and press Enter. It needs macOS to let
 driver control Chrome (Automation; the first read asks) and, for the page's
@@ -258,41 +270,45 @@ says what is missing. For Slack, copy a message's link in Slack and ⌘V it:
 pi's Slack tool reads the thread. Anything else: copy it, ⌘V it. Scripts can
 use the same door: `POST /api/job/paste`.
 
-**Notes and the record.** Notes are yours — autosaved, and pi reads
-or changes them only when you ask it to ("save that to my notes", "what's in
-my notes?", "tidy my notes"): its `driver_notes` tool reads them, adds to the
-end after a blank line, or rewrites them whole. What pi writes shows in the
-panel within a few seconds; while you have unsaved typing there, yours wins.
-The conversation record follows pi's session file as it grows (and follows
-pi to the new file a `/fork` or `/new` inside it starts): each of your
-messages, then the last thing pi said before it stopped (an interrupted or
-failed turn is marked as such). pi's answers render as markdown — headings,
-lists, code, tables — your messages stay as typed, and URLs in either are
-clickable.
-Rename (the name on the card; the slug follows), recolour and **fork** cards
-from the overlay: a fork is a copy — notes, directory, model, and every open
-tab — under the name you give it, placed beside the
-original in its column; an open job's fork gets a pi for each tab, resumed on
-its copied conversation, in the same order and under the same names, and a
-done job's fork is done until you reactivate it, which brings back the tabs
-the original had open at DONE. ⌘K, from anywhere (a job's
-overlay too), opens the palette: every pane on the board — each job and each
-of its threads, archived jobs last — with its column and status, narrowing as
-you type to what the words are found in (names, slugs, directories, columns,
-states such as "needs you", tabs' issues and PRs, models, the tool pi is in,
-thread names);
-↑↓ move, ⏎ opens the pane, ⌘⏎ opens its directory in the editor, Esc
-closes. ⌘N opens NEW JOB. A
-notification arrives when a tab's pi stops on its own or exits — one per
-tab, named `<job> · <thread>` (the job alone for a first tab that goes by
-the job's name), and none for a pi you stopped yourself. With Driver.app
-open the app posts it (macOS asks once whether Driver may send
-notifications), and a click on it brings Driver forward with that job
-open on that tab; without the app, or until you allow it, the daemon
-posts it as before and a click leads nowhere. The card
-wears a ring until you open it (with threads, until you have looked at
-every tab that stopped); WORKING and BLOCKED keep their cards in the
-order they arrived.
+**Notes and the record.** Notes are the project's, and yours — autosaved,
+shared by its threads, and pi reads or changes them only when you ask it to
+("save that to my notes", "what's in my notes?", "tidy my notes"): its
+`driver_notes` tool reads them, adds to the end after a blank line, or
+rewrites them whole. What pi writes shows in the panel within a few seconds;
+while you have unsaved typing there, yours wins. The conversation record
+follows pi's session file as it grows (and follows pi to the new file a
+`/fork` or `/new` inside it starts): each of your messages, then the last
+thing pi said before it stopped (an interrupted or failed turn is marked as
+such). pi's answers render as markdown — headings, lists, code, tables —
+your messages stay as typed, and URLs in either are clickable.
+
+**⌘K**, from anywhere (a card's overlay too), opens the palette: every card
+of the project in view, archived ones last, with its column and status, then
+every other open project — narrowing as you type to what the words are found
+in (names, columns, states such as "needs you", issues and PRs, models, the
+tool pi is in, a project's label and folder); ↑↓ move, ⏎ opens the card or
+switches to the project, ⌘⏎ opens the project's folder in the editor, Esc
+closes.
+
+A notification arrives when a thread's pi stops on its own or exits — one
+per thread, named `<project> · <thread>`, and none for a pi you stopped
+yourself. With Driver.app open the app posts it (macOS asks once whether
+Driver may send notifications), and a click on it brings Driver forward on
+that project with that card open; without the app, or until you allow it,
+the daemon posts it as before and a click leads nowhere. The card wears a
+ring until you open it, and its project's tab rings with it.
+
+| Key | Does |
+|---|---|
+| ⌘⇧] / ⌘⇧[ | Next / previous project |
+| ⌘T | New project, "project N" in the default folder, without asking |
+| ⌘⇧T | Reopen the project closed last |
+| ⌘W | Close what is on top: the palette, a dialog, the open card; on a bare board, the project |
+| ⌘N | NEW THREAD |
+| ⌘D | Fork the open card as "thread N", without asking |
+| ⌘] / ⌘[ | Open the next / previous card |
+| ⌘K | The palette |
+| ⌘⇧V | Paste the browser's front tab into the open card's pane |
 
 In Driver.app: ⌘= / ⌘- / ⌘0 zoom the board; links open in your default browser.
 
@@ -309,8 +325,8 @@ and app bundles. Nothing here reads or writes kraken's paths.
   loaded and its last exit status; `tail -f ~/.driver/driver.log` has the
   daemon's output. `make install-serve` rewrites and reloads the job. If the
   port is taken by something else: `lsof -i :7781`.
-- **Jobs go blocked `exited` within seconds, or start refuses with "pi or tmux
-  not found".** Under launchd there is no login shell, so pi, tmux, gh and node
+- **Threads go blocked `exited` within seconds, or start refuses with "pi or
+  tmux not found".** Under launchd there is no login shell, so pi, tmux, gh and node
   resolve only through the `PATH=` line in `~/.driver/env`. Make sure it carries
   their directories. pi also needs its credentials under launchd: either put
   `SHOPIFY_PROXY_KEY=…` in `~/.driver/env` or make sure `devx` is on that PATH

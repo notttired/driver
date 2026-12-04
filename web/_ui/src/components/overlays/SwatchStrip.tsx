@@ -14,7 +14,7 @@ interface SwatchStripProps {
 
 const NO_COLOR = "NO COLOR";
 
-/** The job-colour dropdown. "" is "no colour" and is a real choice. */
+/** The colour dropdown. "" is "no colour" and is a real choice. */
 export function SwatchStrip({ value, onPick, compact, disabled }: SwatchStripProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLSpanElement | null>(null);
@@ -67,7 +67,7 @@ export function SwatchStrip({ value, onPick, compact, disabled }: SwatchStripPro
         aria-haspopup="listbox"
         aria-expanded={open}
         disabled={disabled}
-        title="job colour"
+        title="colour"
         onClick={() => setOpen((o) => !o)}
       >
         {dot(want)}

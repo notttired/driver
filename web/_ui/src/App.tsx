@@ -1,141 +1,173 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { addLane, deleteJob, fetchBrowserContext, openJobDir, pasteIntoJob, removeLane, renameLane, retryJob, retryThread, unarchiveJob } from "./api/client.ts";
+import {
+  addLane,
+  deleteThread,
+  fetchBrowserContext,
+  forkThread,
+  openProjectDir,
+  pasteIntoThread,
+  removeLane,
+  renameLane,
+  retryThread,
+  unarchiveThread,
+} from "./api/client.ts";
 import { BoardView, type BoardActions } from "./components/board/BoardView.tsx";
 import { DragProvider } from "./components/board/DragProvider.tsx";
 import { GhostJobCard } from "./components/board/JobCard.tsx";
+import { ProjectTabs, closeProjectNow } from "./components/board/ProjectTabs.tsx";
 import { Chrome } from "./components/chrome/Chrome.tsx";
 import { JobOverlay } from "./components/overlays/JobOverlay.tsx";
 import { NewJobOverlay } from "./components/overlays/NewJobOverlay.tsx";
+import { NewProjectOverlay } from "./components/overlays/NewProjectOverlay.tsx";
 import { SettingsOverlay } from "./components/overlays/SettingsOverlay.tsx";
 import { Toast, showToast } from "./components/overlays/Toast.tsx";
-import { closeThreadNow } from "./components/overlays/ThreadTabs.tsx";
 import { CommandPalette, type PalettePick } from "./components/palette/CommandPalette.tsx";
 import { useBoard } from "./hooks/useBoard.ts";
 import { readLS, writeLS } from "./hooks/useLocalStorage.ts";
-import { slugOfKey } from "./lib/jobKey.ts";
+import { ProjectCtx } from "./hooks/useProject.ts";
+import { cardKey, threadOfKey } from "./lib/jobKey.ts";
 
-const NO_JOBS: never[] = [];
+const NO_CARDS: never[] = [];
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function App() {
   const board = useBoard();
-  const [openKey, setOpenKeyRaw] = useState<string | null>(null);
-  // the tab the open job shows (a thread id; 0 = its first): each job
-  // remembers the tab it was left on (this browser's memory, like the
-  // folded columns); the palette can ask for a thread
-  const [openThread, setOpenThreadRaw] = useState(0);
-  const setOpenKey = useCallback((key: string | null) => {
-    setOpenKeyRaw((was) => {
-      if (key !== was) setOpenThreadRaw(key === null ? 0 : rememberedThread(key));
-      return key;
-    });
-  }, []);
-  const setOpenThread = useCallback(
-    (id: number) => {
-      setOpenThreadRaw(id);
-      if (openKey !== null) rememberThread(openKey, id);
+  const { mutate, slug, setProject, byKey, byColumn, columns, refetch } = board;
+  // the card open in front of you, per project: each project remembers the
+  // card it was left on (this browser's memory, like the folded columns),
+  // and shows it again when you come back to its tab
+  const [open, setOpen] = useState<{ slug: string; key: string | null } | null>(null);
+  const openKey = open !== null && open.slug === slug ? open.key : null;
+  const loaded = board.fresh;
+  useEffect(() => {
+    if (!slug || !loaded || open?.slug === slug) return;
+    const key = rememberedCard(slug);
+    setOpen({ slug, key: key !== null && byKey.has(key) ? key : null });
+  }, [slug, loaded, open, byKey]);
+  const setOpenKey = useCallback(
+    (key: string | null) => {
+      if (!slug) return;
+      setOpen({ slug, key });
+      rememberCard(slug, key);
     },
-    [openKey],
+    [slug],
   );
-  const [newJob, setNewJob] = useState(false);
+  const [newThread, setNewThread] = useState(false);
+  const [newProject, setNewProject] = useState(false);
   const [palette, setPalette] = useState(false);
   const [settings, setSettings] = useState(false);
-  const { mutate } = board;
+
+  const toastFailure = useCallback((what: string) => (err: Error | null) => {
+    if (err) showToast(`${what}: ${err.message}`);
+  }, []);
 
   const actions = useMemo<BoardActions>(
     () => ({
       onOpenJob: (key) => setOpenKey(key),
       // nothing on the board changes, so this bypasses mutate (no refetch)
-      onOpenDir: (slug) => {
-        openJobDir(slug).catch((e: unknown) => showToast(`${slug}: ${e instanceof Error ? e.message : String(e)}`));
+      onOpenDir: () => {
+        openProjectDir(slug).catch((e: unknown) => showToast(`${slug}: ${message(e)}`));
       },
       onRetry: async (targets) => {
-        await Promise.all(
-          targets.map(async ({ slug, thread, name }) => {
-            const err = await mutate(() => (thread ? retryThread(slug, thread) : retryJob(slug)));
-            if (err) showToast(`${name}: ${err.message}`);
-          }),
-        );
+        await Promise.all(targets.map((c) => mutate(() => retryThread({ slug, thread: c.id })).then(toastFailure(c.name))));
       },
-      onNewJob: () => setNewJob(true),
-      onUnarchive: (slug) => {
-        void mutate(() => unarchiveJob(slug)).then((err) => {
-          if (err) showToast(`${slug}: ${err.message}`);
-        });
-      },
-      onDeleteForever: (slug) => {
-        void mutate(() => deleteJob(slug)).then((err) => {
-          if (err) showToast(`${slug}: ${err.message}`);
-        });
-      },
-      onAddLane: (name) => {
-        void mutate(() => addLane(name)).then((err) => {
-          if (err) showToast(`${name}: ${err.message}`);
-        });
-      },
-      onRenameLane: (id, name) => {
-        void mutate(() => renameLane(id, name)).then((err) => {
-          if (err) showToast(`${name}: ${err.message}`);
-        });
-      },
-      onRemoveLane: (id) => {
-        void mutate(() => removeLane(id)).then((err) => {
-          if (err) showToast(err.message);
-        });
-      },
+      onNewJob: () => setNewThread(true),
+      onUnarchive: (c) => void mutate(() => unarchiveThread({ slug, thread: c.id })).then(toastFailure(c.name)),
+      onDeleteForever: (c) => void mutate(() => deleteThread({ slug, thread: c.id })).then(toastFailure(c.name)),
+      onAddLane: (name) => void mutate(() => addLane(slug, name)).then(toastFailure(name)),
+      onRenameLane: (id, name) => void mutate(() => renameLane(slug, id, name)).then(toastFailure(name)),
+      onRemoveLane: (id) => void mutate(() => removeLane(slug, id)).then(toastFailure("remove column")),
     }),
-    [mutate],
+    [mutate, slug, setOpenKey, toastFailure],
   );
 
   const closeOverlay = useCallback(() => setOpenKey(null), [setOpenKey]);
-  const openJob = useCallback((slug: string) => setOpenKey(slug), [setOpenKey]);
-  const overlayOpen = openKey !== null || newJob || settings;
+  const overlayOpen = openKey !== null || newThread || newProject || settings;
   const openPalette = useCallback(() => setPalette(true), []);
   const closePalette = useCallback(() => setPalette(false), []);
-  // a pick lands on the pane: the job, on the tab asked for, over whatever
-  // was open
+
+  // a card of another project: its project comes into view on that card
+  const openCard = useCallback(
+    (project: string, thread: number) => {
+      const key = thread ? String(thread) : null;
+      if (project === slug) {
+        if (key !== null) setOpenKey(key);
+        return;
+      }
+      if (key !== null) rememberCard(project, key);
+      setProject(project);
+    },
+    [slug, setOpenKey, setProject],
+  );
+  // a pick lands on the pane, or on the project picked, over whatever was open
   const onPick = useCallback(
     (pick: PalettePick) => {
-      setNewJob(false);
-      setOpenKey(pick.key);
-      setOpenThreadRaw(pick.thread);
-      rememberThread(pick.key, pick.thread);
+      setNewThread(false);
+      setNewProject(false);
+      openCard(pick.project || slug, pick.thread);
     },
-    [setOpenKey],
+    [openCard, slug],
   );
 
   const boardLoaded = board.board !== undefined;
   useEffect(() => {
-    const open = () => {
+    const onOpen = () => {
       const asked = window.driverPendingOpen;
       if (!asked || !boardLoaded) return;
       window.driverPendingOpen = undefined;
       setPalette(false);
       setSettings(false);
-      onPick({ key: asked.slug, thread: asked.thread });
+      setNewThread(false);
+      setNewProject(false);
+      openCard(asked.slug, asked.thread);
     };
-    open();
-    window.addEventListener("driver:open", open);
-    return () => window.removeEventListener("driver:open", open);
-  }, [onPick, boardLoaded]);
+    onOpen();
+    window.addEventListener("driver:open", onOpen);
+    return () => window.removeEventListener("driver:open", onOpen);
+  }, [openCard, boardLoaded]);
 
-  // ⌘⇧V: the browser's front tab, pasted into the tab in view (the job's
-  // tab), nothing sent — the question is yours to add
+  // ⌘⇧V: the browser's front tab, pasted into the open card's pane, nothing
+  // sent — the question is yours to add
   const pasteContext = useCallback(() => {
-    if (openKey === null) return;
-    const key = openKey;
-    const slug = slugOfKey(key);
-    const thread = openThread;
+    const card = openKey === null ? undefined : byKey.get(openKey);
+    if (!card) return;
     fetchBrowserContext()
-      .then((ctx) => pasteIntoJob(slug, thread, ctx.prompt).then(() => showToast(`pasted “${ctx.title}” into ${slug}`)))
-      .catch((e: unknown) => showToast(`paste context: ${e instanceof Error ? e.message : String(e)} — see ⚙`));
-  }, [openKey, openThread]);
+      .then((ctx) => pasteIntoThread({ slug, thread: card.id }, ctx.prompt).then(() => showToast(`pasted “${ctx.title}” into ${card.name}`)))
+      .catch((e: unknown) => showToast(`paste context: ${message(e)} — see ⚙`));
+  }, [openKey, byKey, slug]);
+
+  // ⌘D: the open card forked as "thread N", no box to fill; the fork opens
+  const forkOpen = useCallback(() => {
+    const card = openKey === null ? undefined : byKey.get(openKey);
+    if (!card) return;
+    forkThread({ slug, thread: card.id }, "")
+      .then(async (res) => {
+        await refetch();
+        setOpenKey(cardKey(res.thread));
+        showToast(`forked as ${res.thread.name}`);
+      })
+      .catch((e: unknown) => showToast(`fork ${card.name}: ${message(e)}`));
+  }, [openKey, byKey, slug, refetch, setOpenKey]);
+
+  // ⌘] / ⌘[: the next / previous card in board order, round the end
+  const stepCard = useCallback(
+    (step: number) => {
+      const order = columns.flatMap((col) => byColumn[col] ?? []).map(cardKey);
+      if (!order.length) return;
+      const at = openKey === null ? -1 : order.indexOf(openKey);
+      const next = at < 0 ? (step > 0 ? 0 : order.length - 1) : (at + step + order.length) % order.length;
+      setOpenKey(order[next]!);
+    },
+    [columns, byColumn, openKey, setOpenKey],
+  );
 
   // ⌘K: the palette, from anywhere (ctrl-K too, unless a pane has it); ⌘N: a
-  // new job; ⌘W: close what is on top — the palette, a dialog, the thread tab
-  // in view, else the job overlay; the board itself never
-  // (Driver.app leaves the key to the page for this)
-  const byKey = board.byKey;
+  // new thread; ⌘D: fork the open card; ⌘] / ⌘[: the next / previous card;
+  // ⌘W: close what is on top — the palette, a dialog, the open card, else
+  // the project in view (Driver.app leaves the key to the page for this)
+  const project = board.project;
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.altKey) return;
@@ -146,7 +178,21 @@ export function App() {
         }
         return;
       }
+      const dialog = palette || settings || newThread || newProject;
+      const step = e.code === "BracketRight" ? 1 : e.code === "BracketLeft" ? -1 : 0;
+      if (step) {
+        if (!e.metaKey || e.ctrlKey || dialog) return;
+        e.preventDefault();
+        stepCard(step);
+        return;
+      }
       const key = e.key.toLowerCase();
+      if (key === "d") {
+        if (!e.metaKey || e.ctrlKey || dialog || openKey === null) return;
+        e.preventDefault();
+        forkOpen();
+        return;
+      }
       if (key !== "n" && key !== "k" && key !== "w") return;
       if (!e.metaKey && !(e.ctrlKey && !overlayOpen)) return;
       e.preventDefault();
@@ -156,76 +202,84 @@ export function App() {
       }
       if (key === "n") {
         setPalette(false);
-        setOpenKey(null);
-        setNewJob(true);
+        setNewProject(false);
+        setNewThread(true);
         return;
       }
       if (palette) setPalette(false);
       else if (settings) setSettings(false);
-      else if (newJob) setNewJob(false);
-      else if (openKey !== null) {
-        // the tab in view goes — the first too, while another is open; the
-        // last tab stays and the overlay closes instead
-        const tabs = byKey.get(openKey)?.threads ?? [];
-        const t = tabs.length > 1 ? tabs.find((x) => x.id === openThread) : undefined;
-        if (t) {
-          closeThreadNow(slugOfKey(openKey), t, { current: openThread, onSelect: setOpenThread, onChanged: () => board.refetch(), onToast: showToast });
-        } else setOpenKey(null);
-      }
+      else if (newThread) setNewThread(false);
+      else if (newProject) setNewProject(false);
+      else if (openKey !== null) setOpenKey(null);
+      else if (project) closeProjectNow(project, { onChanged: refetch, onToast: showToast });
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [overlayOpen, setOpenKey, setOpenThread, palette, settings, newJob, openKey, openThread, byKey, board, pasteContext]);
+  }, [overlayOpen, setOpenKey, palette, settings, newThread, newProject, openKey, project, refetch, pasteContext, forkOpen, stepCard]);
 
   return (
-    <>
+    <ProjectCtx.Provider value={project}>
       <Chrome board={board.board} error={board.error} lastError={board.lastError} onSettings={() => setSettings(true)} />
-      <DragProvider board={board} onOpenJob={openJob} onToast={showToast} renderOverlay={(job) => (job ? <GhostJobCard job={job} /> : null)}>
-        <BoardView board={board} actions={actions} onSearch={openPalette} />
-      </DragProvider>
-      <JobOverlay
-        openKey={openKey}
-        thread={openThread}
-        onThread={setOpenThread}
-        board={board}
-        mutate={mutate}
-        onClose={closeOverlay}
-        onRenamed={setOpenKey}
+      <ProjectTabs
+        projects={board.projects}
+        current={slug}
+        onSelect={setProject}
+        onNew={() => setNewProject(true)}
+        onChanged={refetch}
         onToast={showToast}
       />
+      <DragProvider board={board} onOpenJob={setOpenKey} onToast={showToast} renderOverlay={(card) => (card ? <GhostJobCard card={card} /> : null)}>
+        <BoardView board={board} actions={actions} onSearch={openPalette} />
+      </DragProvider>
+      <JobOverlay openKey={openKey} board={board} mutate={mutate} onClose={closeOverlay} onOpen={setOpenKey} onToast={showToast} />
       <CommandPalette
         open={palette}
-        jobs={board.board?.jobs ?? NO_JOBS}
+        cards={board.board?.threads ?? NO_CARDS}
         lanes={board.lanes}
+        projects={board.projects}
+        project={slug}
         onPick={onPick}
-        onOpenDir={actions.onOpenDir}
+        onOpenDir={(target) => {
+          openProjectDir(target).catch((e: unknown) => showToast(`${target}: ${message(e)}`));
+        }}
         onClose={closePalette}
       />
       <NewJobOverlay
-        open={newJob}
-        onClose={() => setNewJob(false)}
+        open={newThread}
+        onClose={() => setNewThread(false)}
         mutate={mutate}
         onToast={showToast}
+        project={project}
+        onCreated={(card) => {
+          setNewThread(false);
+          setOpenKey(cardKey(card));
+        }}
+      />
+      <NewProjectOverlay
+        open={newProject}
+        onClose={() => setNewProject(false)}
+        mutate={mutate}
         defaultDir={board.board?.default_dir ?? ""}
-        onCreated={(slug) => {
-          setNewJob(false);
-          setOpenKey(slug);
+        like={slug}
+        onCreated={(made) => {
+          setNewProject(false);
+          setProject(made);
         }}
       />
       <SettingsOverlay open={settings} onClose={() => setSettings(false)} onToast={showToast} />
       <Toast />
-    </>
+    </ProjectCtx.Provider>
   );
 }
 
-/** The tab a job was last left on, per board key, in this browser. */
-const THREAD_KEY_PREFIX = "driver.thread:";
+/** The card a project was last left on, in this browser. */
+const CARD_KEY_PREFIX = "driver.card:";
 
-function rememberedThread(key: string): number {
-  const v = Number(readLS(THREAD_KEY_PREFIX + key) ?? 0);
-  return Number.isInteger(v) && v > 0 ? v : 0;
+function rememberedCard(slug: string): string | null {
+  const id = threadOfKey(readLS(CARD_KEY_PREFIX + slug) ?? "");
+  return id ? String(id) : null;
 }
 
-function rememberThread(key: string, id: number): void {
-  writeLS(THREAD_KEY_PREFIX + key, id ? String(id) : null);
+function rememberCard(slug: string, key: string | null): void {
+  writeLS(CARD_KEY_PREFIX + slug, key);
 }

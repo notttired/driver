@@ -12,12 +12,12 @@ vi.mock("../api/client.ts", () => {
   return {
     SUBMIT_ENDPOINT: "/api/queue",
     LANE_ENDPOINT: "/api/job/lane",
-    queueJob: mk("/api/queue"),
-    stopJob: mk("/api/stop"),
-    doneJob: mk("/api/done"),
-    reactivateJob: mk("/api/reactivate"),
-    archiveJob: mk("/api/archive"),
-    setJobLane: mk("/api/job/lane"),
+    startThread: mk("/api/queue"),
+    stopThread: mk("/api/stop"),
+    doneThread: mk("/api/done"),
+    reactivateThread: mk("/api/reactivate"),
+    archiveThread: mk("/api/archive"),
+    setCardLane: mk("/api/job/lane"),
   };
 });
 
@@ -25,6 +25,7 @@ import { COLUMNS, type Column } from "./columns.ts";
 import { ARCHIVED, isLegalTarget, LANE_ENDPOINT, MOVES, resolveMove, SUBMIT_ENDPOINT, type DropColumn } from "./moves.ts";
 
 const TARGETS: readonly DropColumn[] = [...COLUMNS, ARCHIVED];
+const CARD = { slug: "multi", thread: 7 };
 
 const LISTED: ReadonlyArray<[Column, DropColumn, string]> = [
   ["draft", "working", "/api/queue"],
@@ -88,15 +89,15 @@ describe("resolveMove — the drag table", () => {
     expect(isLegalTarget(null, "done")).toBe(false);
   });
 
-  it("post moves call the client with the slug only", async () => {
+  it("post moves call the client with the card: its project and its thread", async () => {
     calls.list.length = 0;
     for (const [from, to, endpoint] of LISTED) {
       const move = resolveMove(from, to);
       if (move?.kind !== "post") continue;
-      await move.run("job-x");
+      await move.run(CARD);
       const last = calls.list.at(-1);
       expect(last?.[0]).toBe(endpoint);
-      expect(last?.[1]).toEqual(["job-x"]);
+      expect(last?.[1]).toEqual([CARD]);
     }
     expect(calls.list).toHaveLength(6);
   });
@@ -110,8 +111,8 @@ describe("resolveMove — lanes", () => {
       expect(move?.kind, from).toBe("post");
       if (move?.kind !== "post") continue;
       expect(move.endpoint).toBe(LANE_ENDPOINT);
-      await move.run("job-x");
-      expect(calls.list.at(-1)).toEqual(["/api/job/lane", ["job-x", 3]]);
+      await move.run(CARD);
+      expect(calls.list.at(-1)).toEqual(["/api/job/lane", [CARD, 3]]);
     }
     expect(resolveMove("lane:3", "lane:4")).toMatchObject({ kind: "post", endpoint: LANE_ENDPOINT });
   });
@@ -120,8 +121,8 @@ describe("resolveMove — lanes", () => {
     calls.list.length = 0;
     const home = resolveMove("lane:3", "blocked", { state: "blocked" });
     expect(home).toMatchObject({ kind: "post", endpoint: LANE_ENDPOINT });
-    if (home?.kind === "post") await home.run("job-x");
-    expect(calls.list.at(-1)).toEqual(["/api/job/lane", ["job-x", 0]]);
+    if (home?.kind === "post") await home.run(CARD);
+    expect(calls.list.at(-1)).toEqual(["/api/job/lane", [CARD, 0]]);
     expect(resolveMove("lane:3", "done", { state: "blocked" })).toBeNull();
     expect(resolveMove("lane:3", "working", { state: "blocked", opened: true })).toBeNull();
     expect(resolveMove("lane:3", ARCHIVED, { state: "done" })).toBeNull();

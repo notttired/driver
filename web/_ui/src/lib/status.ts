@@ -1,4 +1,4 @@
-import type { WebJob, WebThread } from "./types.ts";
+import type { WebCard, WebProject } from "./types.ts";
 
 export interface StatusToken {
   /** The token itself, glyph included. */
@@ -12,22 +12,14 @@ export interface StatusToken {
 
 const MAX_ERROR = 24;
 
-/** Whether the job has a pi session to show: every column but DRAFT, and a
- *  draft whose pi is open (the daemon reports a `pi` state for it; a
- *  not-started draft has none). Decides pane vs launch form, and what a
- *  drag to WORKING means. */
-export function isOpened(job: Pick<WebJob, "state" | "pi">): boolean {
-  return job.state !== "draft" || job.pi !== undefined;
-}
-
 /**
- * The card's status token, from the job's board state plus what pi last said
+ * The card's status token, from the thread's board state plus what pi last said
  * (DESIGN.md "state derivation"). The COLUMN already says the state; the token
- * says what, inside that state, the job is doing or waiting for.
+ * says what, inside that state, the thread is doing or waiting for.
  */
-export function statusToken(job: Pick<WebJob, "state" | "pi">): StatusToken {
-  const pi = job.pi;
-  switch (job.state) {
+export function statusToken(card: Pick<WebCard, "state" | "pi">): StatusToken {
+  const pi = card.pi;
+  switch (card.state) {
     case "draft":
       // an opened draft: pi at its prompt, waiting for its first message
       if (pi?.state === "ready") return { text: "○ pi open", variant: "ready" };
@@ -56,7 +48,7 @@ export function statusToken(job: Pick<WebJob, "state" | "pi">): StatusToken {
             return { text: `✗ ${text}`, title: pi.error, variant: "failed" };
           }
           // idle — pi is at its prompt waiting for a human (and the fallback
-          // for a blocked job the daemon has no fresher word on)
+          // for a blocked thread the daemon has no fresher word on)
           return { text: "⚑ needs you", variant: "needs-you" };
         }
       }
@@ -65,10 +57,10 @@ export function statusToken(job: Pick<WebJob, "state" | "pi">): StatusToken {
   }
 }
 
-/** A thread's status token: the column its pi alone would put the job in,
- *  then what it is doing there. */
-export function threadStatusToken(t: Pick<WebThread, "pi">): StatusToken {
-  const state = t.pi?.state;
-  const column = state === "working" || state === "starting" ? "working" : state === "ready" ? "draft" : "blocked";
-  return statusToken({ state: column, pi: t.pi });
+export function projectToken(p: Pick<WebProject, "counts">): StatusToken {
+  const { working, blocked, draft, done } = p.counts;
+  if (working > 0) return { text: `● ${working} working`, variant: "working" };
+  if (blocked > 0) return { text: `⚑ ${blocked} need you`, variant: "needs-you" };
+  if (draft === 0 && done > 0) return { text: "✓ done", variant: "done" };
+  return { text: "nothing running", variant: "draft" };
 }

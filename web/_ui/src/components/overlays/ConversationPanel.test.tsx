@@ -28,7 +28,7 @@ describe("ConversationPanel", () => {
         { role: "user", text: "Again.", ts: 1793181720 },
       ],
     });
-    render(<ConversationPanel slug="demo" opened pi={{ state: "working", ts: 1 }} />);
+    render(<ConversationPanel slug="demo" thread={7} opened pi={{ state: "working", ts: 1 }} />);
     expect(await screen.findByText("What is in fruit.txt?")).toBeInTheDocument();
     expect(screen.getByText(/One word: pineapple/)).toBeInTheDocument();
     const a = screen.getByRole("link", { name: "https://example.com/x" });
@@ -38,7 +38,7 @@ describe("ConversationPanel", () => {
     expect(screen.getByText("working…")).toBeInTheDocument();
     expect(screen.getByText("3 turns")).toBeInTheDocument();
     expect(screen.getAllByText("you")).toHaveLength(3);
-    expect(fetchConversation).toHaveBeenCalledWith("demo", 0, expect.anything());
+    expect(fetchConversation).toHaveBeenCalledWith("demo", 7, expect.anything());
   });
 
   it("tells the overlay which link you opened, in your rows and in pi's", async () => {
@@ -50,19 +50,19 @@ describe("ConversationPanel", () => {
         { role: "assistant", text: "See [the PR](https://github.com/o/r/pull/7).", ts: 1793181660 },
       ],
     });
-    render(<ConversationPanel slug="demo" opened pi={{ state: "idle", ts: 1 }} />);
+    render(<ConversationPanel slug="demo" thread={7} opened pi={{ state: "idle", ts: 1 }} />);
     expect(await screen.findByRole("link", { name: "https://you.io/brief" })).toHaveAttribute("href", "https://you.io/brief");
     expect(screen.getByRole("link", { name: "the PR" })).toHaveAttribute("target", "_blank");
   });
 
   it("says when pi stopped without answering, and reads nothing before the job is opened", async () => {
     fetchConversation.mockResolvedValue({ rev: "2", pending: true, messages: [{ role: "user", text: "Hi" }] });
-    render(<ConversationPanel slug="demo" opened pi={{ state: "aborted", ts: 1 }} />);
+    render(<ConversationPanel slug="demo" thread={7} opened pi={{ state: "aborted", ts: 1 }} />);
     expect(await screen.findByText("stopped before answering")).toBeInTheDocument();
     cleanup();
 
     fetchConversation.mockClear();
-    render(<ConversationPanel slug="demo" opened={false} />);
+    render(<ConversationPanel slug="demo" thread={7} opened={false} />);
     expect(screen.getByText(/the record starts with the first message/)).toBeInTheDocument();
     await new Promise((r) => setTimeout(r, 0));
     expect(fetchConversation).not.toHaveBeenCalled();
@@ -70,7 +70,7 @@ describe("ConversationPanel", () => {
 
   it("shows the empty hint for an opened job with nothing said yet", async () => {
     fetchConversation.mockResolvedValue({ rev: "0", pending: false, messages: [] });
-    render(<ConversationPanel slug="demo" opened pi={{ state: "ready", ts: 1 }} />);
+    render(<ConversationPanel slug="demo" thread={7} opened pi={{ state: "ready", ts: 1 }} />);
     expect(await screen.findByText(/nothing yet/)).toBeInTheDocument();
   });
 
@@ -103,7 +103,7 @@ describe("ConversationPanel", () => {
         },
       ],
     });
-    const { container } = render(<ConversationPanel slug="demo" opened pi={{ state: "ready", ts: 1 }} />);
+    const { container } = render(<ConversationPanel slug="demo" thread={7} opened pi={{ state: "ready", ts: 1 }} />);
     expect(await screen.findByRole("heading", { level: 2, name: "Done" })).toBeInTheDocument();
     expect(container.querySelectorAll(".convo-md li")).toHaveLength(2);
     expect(container.querySelector(".convo-md strong")?.textContent).toBe("bold");
@@ -152,7 +152,7 @@ describe("ConversationPanel cards", () => {
         { role: "assistant", text: long, ts: 2 },
       ],
     });
-    render(<ConversationPanel slug="demo" opened />);
+    render(<ConversationPanel slug="demo" thread={7} opened />);
     const cards = await screen.findAllByRole("listitem");
     expect(cards).toHaveLength(2);
     expect(cards[0]).not.toHaveClass("clamped");
@@ -175,7 +175,7 @@ describe("ConversationPanel cards", () => {
       pending: false,
       messages: [{ role: "assistant", text: "see https://example.com/x " + "x".repeat(80), ts: 2 }],
     });
-    render(<ConversationPanel slug="demo" opened />);
+    render(<ConversationPanel slug="demo" thread={7} opened />);
     const card = (await screen.findAllByRole("listitem"))[0]!;
     fireEvent.click(card.querySelector("a")!);
     expect(card).not.toHaveClass("expanded");

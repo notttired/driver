@@ -27,19 +27,37 @@ export interface WebPi {
   ts: number;
 }
 
-export interface WebJob {
+export interface ProjectCounts {
+  draft: number;
+  working: number;
+  blocked: number;
+  done: number;
+}
+
+export interface WebProject {
   slug: string;
-  display_slug?: string;
-  /** the name you typed; cards and the overlay show it instead of the slug when set */
-  name?: string;
+  name: string;
+  label?: string;
+  color?: string;
   dir: string;
   model?: string;
-  color?: string;
+  has_notes: boolean;
+  counts: ProjectCounts;
+  attention?: boolean;
+}
+
+/** One thread of the project in view: a pi of its own, shown as a card. */
+export interface WebCard {
+  /** the thread's id */
+  id: number;
+  name: string;
   state: JobState;
+  opened: boolean;
   outcome?: string;
   live: boolean;
   pi?: WebPi;
-  has_notes: boolean;
+  model?: string;
+  color?: string;
   /** unix seconds */
   started_at?: number;
   /** unix seconds */
@@ -47,32 +65,16 @@ export interface WebJob {
   /** unix seconds */
   mtime: number;
   archived?: boolean;
-  reactivatable?: boolean;
-  /** turned blocked on its own (pi idle, asking, exited, silent) and not opened since, or one of its tabs rings: the card wears a ring */
+  /** turned blocked on its own (pi idle, asking, exited, silent) and not opened since: the card wears a ring */
   attention?: boolean;
   retryable?: boolean;
   /** the lane (a column of your own) the board shows it in; absent = the column its state names */
   lane?: number;
-  /** the job's open tabs, in the order you put them: until you move one, in the order they were opened, the first named as the job */
-  threads?: WebThread[];
-}
-
-/** One tab of an open job: a pi of its own, with its state as the daemon
- *  reads it. */
-export interface WebThread {
-  id: number;
-  name: string;
-  live: boolean;
-  pi?: WebPi;
-  retryable?: boolean;
-  /** unix seconds */
-  started_at?: number;
-  /** its pi stopped on its own and the tab has not been looked at since: the tab wears a ring */
-  attention?: boolean;
-  /** the issue the tab works on (any link), set by its pi */
+  /** the issue the thread works on (any link), set by its pi */
   issue?: string;
   /** its open pull requests (any host), set by its pi */
   prs?: string[];
+  from?: number;
 }
 
 export interface WebLane {
@@ -93,11 +95,14 @@ export interface WebDaemon {
 export interface WebBoard {
   daemon: WebDaemon;
   daemon_ok: boolean;
-  jobs: WebJob[];
+  projects: WebProject[];
+  project: string;
+  threads: WebCard[];
   /** your own columns */
   lanes: WebLane[];
   /** every column's key — draft, working, blocked, done and lane:<id> — in display order */
   columns: string[];
+  closed: number;
   contract: number;
   operator: string;
   default_dir: string;
@@ -129,39 +134,6 @@ export interface WebConversation {
   rev: string;
 }
 
-export interface JobForm {
-  slug: string;
-  name: string;
-  dir: string;
-  model: string;
-  color: string;
-  notes: string;
-  state: JobState;
-  /** dir/model editable: a not-started draft only (and not archived) */
-  editable: boolean;
-  archived: boolean;
-  /** unix seconds; echoed back on save for the optimistic lock */
-  mtime: number;
-}
-
-/** POST /api/job/create: dir "" means the daemon's default dir, model "" pi's default */
-export interface CreateJobBody {
-  slug: string;
-  /** what the board calls the job; "" shows the slug */
-  name?: string;
-  dir?: string;
-  model?: string;
-}
-
-/** POST /api/job/fork: copy a job under a new slug and name; answers with the copy's JobForm */
-export interface ForkJobBody {
-  slug: string;
-  /** the copy's slug (slugified from `name`) */
-  to: string;
-  /** what the board calls the copy */
-  name: string;
-}
-
 export interface HealthResponse {
   ok: boolean;
   pid: number;
@@ -173,20 +145,16 @@ export interface OkResponse {
   ok: true;
 }
 
-export interface RenameResult extends OkResponse {
+export interface ProjectResult extends OkResponse {
   slug: string;
-}
-
-export interface SaveFormResult extends OkResponse {
-  mtime: number;
 }
 
 export interface AddLaneResult extends OkResponse {
   lane: WebLane;
 }
 
-export interface OpenThreadResult extends OkResponse {
-  thread: WebThread;
+export interface ThreadResult extends OkResponse {
+  thread: WebCard;
 }
 
 export interface DirsResponse {

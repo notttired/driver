@@ -1,34 +1,35 @@
 import type { CSSProperties, MouseEvent } from "react";
 
-import { age, columnFor, dirBase, jobColorVar, jobTitle, nameColorVar } from "../../lib/format.ts";
-import { jobKey } from "../../lib/jobKey.ts";
+import { age, cardColorVar, columnFor } from "../../lib/format.ts";
+import { cardKey } from "../../lib/jobKey.ts";
 import { statusToken } from "../../lib/status.ts";
-import type { WebJob } from "../../lib/types.ts";
+import type { WebCard } from "../../lib/types.ts";
+import { useProject } from "../../hooks/useProject.ts";
 import type { BoardActions } from "./BoardView.tsx";
 import { useCardSubmitting, useSortableCard, type SortableCard } from "./DragProvider.tsx";
 import { WorkChips, workOf } from "./chips/WorkChips.tsx";
 
 export interface JobCardProps {
-  job: WebJob;
+  card: WebCard;
   actions: BoardActions;
 }
 
-/** A board card: sortable, clickable, drawn with its job colour on the left edge. */
-export function JobCard({ job, actions }: JobCardProps) {
-  const key = jobKey(job);
+/** A board card: sortable, clickable, drawn with its colour on the left edge. */
+export function JobCard({ card, actions }: JobCardProps) {
+  const key = cardKey(card);
   const drag = useSortableCard(key);
   const submitting = useCardSubmitting(key);
   return (
     <JobCardView
-      job={job}
+      card={card}
       drag={drag}
       submitting={submitting}
       onOpen={(e) => {
         // a click that ends a text selection is not a click on the card
         if (window.getSelection()?.toString()) return;
-        // ⌘-click: the job's directory in the editor, not the overlay
+        // ⌘-click: the project's folder in the editor, not the overlay
         if (e.metaKey) {
-          actions.onOpenDir(job.slug);
+          actions.onOpenDir();
           return;
         }
         // a card mid-submit is about to change state; let it land first
@@ -40,24 +41,25 @@ export function JobCard({ job, actions }: JobCardProps) {
 }
 
 /** The DragOverlay's copy: same markup, no sortable registration. */
-export function GhostJobCard({ job }: { job: WebJob }) {
-  const submitting = useCardSubmitting(jobKey(job));
-  return <JobCardView job={job} submitting={submitting} ghost />;
+export function GhostJobCard({ card }: { card: WebCard }) {
+  const submitting = useCardSubmitting(cardKey(card));
+  return <JobCardView card={card} submitting={submitting} ghost />;
 }
 
 interface JobCardViewProps {
-  job: WebJob;
+  card: WebCard;
   submitting: boolean;
   drag?: SortableCard;
   ghost?: boolean;
   onOpen?: (e: MouseEvent<HTMLDivElement>) => void;
 }
 
-function JobCardView({ job, submitting, drag, ghost, onOpen }: JobCardViewProps) {
-  const col = columnFor(job.state);
-  const jc = jobColorVar(job);
-  const base = dirBase(job.dir);
-  const tok = statusToken(job);
+function JobCardView({ card, submitting, drag, ghost, onOpen }: JobCardViewProps) {
+  const project = useProject();
+  const col = columnFor(card.state);
+  const jc = cardColorVar(card, project);
+  const tok = statusToken(card);
+  const model = card.model || project?.model;
 
   const style = {
     ...(jc ? { "--job-color": jc } : {}),
@@ -71,12 +73,12 @@ function JobCardView({ job, submitting, drag, ghost, onOpen }: JobCardViewProps)
         "card editable" +
         (drag?.className ? " " + drag.className : "") +
         (submitting ? " submitting" : "") +
-        (job.attention ? " attention" : "") +
+        (card.attention ? " attention" : "") +
         (ghost ? " dragging-overlay" : "")
       }
       style={style}
-      title={job.attention ? (job.state === "working" ? "a thread stopped since you last looked at it" : "turned blocked since you last opened it") : undefined}
-      data-slug={job.slug}
+      title={card.attention ? "turned blocked since you last opened it" : undefined}
+      data-thread={card.id}
       data-col={col}
       onClick={onOpen}
       {...(drag?.attributes ?? {})}
@@ -84,27 +86,13 @@ function JobCardView({ job, submitting, drag, ghost, onOpen }: JobCardViewProps)
     >
       <div className="card-top">
         {submitting ? <span className="submit-spinner" aria-hidden="true" /> : null}
-        <span className="slug" title={job.name ? job.display_slug || job.slug : undefined}>
-          {jobTitle(job)}
+        <span className="slug" title={project ? `${project.dir}\n⌘-click the card: open in editor` : undefined}>
+          {card.name}
         </span>
-        {job.has_notes ? (
-          <span className="notes-mark" title="has notes">
-            ✎
-          </span>
-        ) : null}
       </div>
       <div className="meta">
-        {base ? (
-          <span
-            className="repo"
-            style={{ "--repo-color": nameColorVar(base) } as CSSProperties}
-            title={`${job.dir}\n⌘-click the card: open in editor`}
-          >
-            {base}
-          </span>
-        ) : null}
-        <span className="age" data-age title={job.model ? `model ${job.model}` : undefined}>
-          {age(job.mtime)}
+        <span className="age" data-age title={model ? `model ${model}` : undefined}>
+          {age(card.mtime)}
         </span>
         <span className={`status status-${col} status-${tok.variant}`} title={tok.title ?? tok.detail}>
           {tok.text}
@@ -114,7 +102,7 @@ function JobCardView({ job, submitting, drag, ghost, onOpen }: JobCardViewProps)
       {submitting ? (
         <div className="submitting-line">starting session… (request in flight)</div>
       ) : null}
-      <WorkChips work={workOf(job.threads)} />
+      <WorkChips work={workOf(card)} />
     </div>
   );
 }

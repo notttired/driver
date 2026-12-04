@@ -1,7 +1,7 @@
 import { COLUMNS, laneColumn, type Column, type StateColumn } from "./columns.ts";
-import type { WebJob, WebLane } from "./types.ts";
+import type { WebCard, WebLane, WebProject } from "./types.ts";
 
-/** The eight job colours, at the names the server's colour route accepts. */
+/** The eight card colours, at the names the server's colour routes accept. */
 export const JOB_COLORS = [
   "red",
   "blue",
@@ -18,11 +18,15 @@ export function isJobColor(c: string | undefined | null): c is JobColor {
   return !!c && (JOB_COLORS as readonly string[]).includes(c);
 }
 
-/** `var(--job-<color>)` for a coloured job, "" otherwise. Callers must OMIT
+/** `var(--job-<color>)` for a coloured card or project, "" otherwise. Callers must OMIT
  *  the CSS property on "" so the stylesheet's fallback applies. */
 export function jobColorVar(j: { color?: string } | null | undefined): string {
   const c = j?.color;
   return isJobColor(c) ? `var(--job-${c})` : "";
+}
+
+export function cardColorVar(card: Pick<WebCard, "color">, project: Pick<WebProject, "color"> | undefined): string {
+  return jobColorVar(card) || jobColorVar(project);
 }
 
 /** A stable tint for a name (the card's dir tag): djb2 over the string, into
@@ -69,38 +73,32 @@ export function columnFor(state: string): StateColumn {
   return (COLUMNS as readonly string[]).includes(state) ? (state as StateColumn) : "draft";
 }
 
-/** The column the board shows a job in: its lane when parked, else its state's. */
-export function columnOf(job: Pick<WebJob, "state" | "lane">): Column {
-  return job.lane ? laneColumn(job.lane) : columnFor(job.state);
+/** The column the board shows a card in: its lane when parked, else its state's. */
+export function columnOf(card: Pick<WebCard, "state" | "lane">): Column {
+  return card.lane ? laneColumn(card.lane) : columnFor(card.state);
 }
 
 export interface BoardBuckets {
-  byColumn: Record<Column, WebJob[]>;
-  archived: WebJob[];
+  byColumn: Record<Column, WebCard[]>;
+  archived: WebCard[];
 }
 
-/** Archived jobs go to the drawer; everything else to the column the board
+/** Archived cards go to the drawer; everything else to the column the board
  *  shows it in. Server order is preserved within each bucket; every lane
  *  given gets a bucket, cards or not. */
-export function bucketJobs(jobs: readonly WebJob[], lanes: readonly WebLane[] = []): BoardBuckets {
+export function bucketCards(cards: readonly WebCard[], lanes: readonly WebLane[] = []): BoardBuckets {
   const byColumn = Object.fromEntries([
-    ...COLUMNS.map((c) => [c, [] as WebJob[]]),
-    ...lanes.map((l) => [laneColumn(l.id), [] as WebJob[]]),
-  ]) as Record<Column, WebJob[]>;
-  const archived: WebJob[] = [];
-  for (const j of jobs) {
-    if (j.archived) {
-      archived.push(j);
+    ...COLUMNS.map((c) => [c, [] as WebCard[]]),
+    ...lanes.map((l) => [laneColumn(l.id), [] as WebCard[]]),
+  ]) as Record<Column, WebCard[]>;
+  const archived: WebCard[] = [];
+  for (const c of cards) {
+    if (c.archived) {
+      archived.push(c);
       continue;
     }
-    const col = columnOf(j);
-    (byColumn[col] ??= []).push(j);
+    const col = columnOf(c);
+    (byColumn[col] ??= []).push(c);
   }
   return { byColumn, archived };
-}
-
-/** What the board calls a job: the name you typed when there is one, else
- *  its slug (the original slug for an archived job). */
-export function jobTitle(job: Pick<WebJob, "slug" | "display_slug" | "name">): string {
-  return job.name || job.display_slug || job.slug;
 }

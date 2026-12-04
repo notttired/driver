@@ -1,14 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { renameJob } from "../../api/client.ts";
-import { slugify } from "../../lib/slug.ts";
+import { renameThread, type CardRef } from "../../api/client.ts";
 
 export interface RenameControlState {
-  slug: string;
   open: boolean;
   value: string;
-  /** slugified preview of `value` — what the server will accept */
-  preview: string;
   error: string;
   busy: boolean;
   begin: () => void;
@@ -18,28 +14,23 @@ export interface RenameControlState {
 }
 
 /**
- * The rename flow's state. The box holds the job's name (its slug when it has
- * none); what is typed becomes the name on the card, and its slugified form
- * the slug. Lives ABOVE the keyed overlay body: a successful
- * rename re-points the open slug, which remounts the body in the same commit
- * the response lands in — state held inside it would be gone before render.
+ * The rename flow's state. The box holds the thread's name; what is typed
+ * becomes the name on its card, and the name its pi's session goes by.
  */
 export function useRenameControl(
-  slug: string | null,
-  /** the job's typed name ("" when it goes by its slug) — what the box opens on */
+  card: CardRef | null,
   name: string,
-  onRenamed: ((slug: string) => void) | undefined,
+  onRenamed: (() => void) | undefined,
   opts: { open?: boolean; beforeSubmit?: () => void | Promise<void> } = {},
 ): RenameControlState {
   const { open: overlayOpen = true, beforeSubmit } = opts;
-  const current = slug ?? "";
-  const currentName = name || current;
+  const thread = card?.thread ?? 0;
   const [open, setOpen] = useState(false);
-  const [value, setValueRaw] = useState(currentName);
+  const [value, setValueRaw] = useState(name);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  // a closed overlay must not carry a half-typed rename into the next job
+  // a closed overlay must not carry a half-typed rename into the next card
   useEffect(() => {
     if (overlayOpen) return;
     setOpen(false);
@@ -48,17 +39,19 @@ export function useRenameControl(
   useEffect(() => {
     setOpen(false);
     setError("");
-  }, [current]);
+  }, [thread]);
 
   const beforeRef = useRef(beforeSubmit);
   beforeRef.current = beforeSubmit;
+  const cardRef = useRef(card);
+  cardRef.current = card;
   const inFlight = useRef(false);
 
   const begin = useCallback(() => {
-    setValueRaw(currentName);
+    setValueRaw(name);
     setError("");
     setOpen(true);
-  }, [currentName]);
+  }, [name]);
 
   const cancel = useCallback(() => {
     setOpen(false);
@@ -71,11 +64,11 @@ export function useRenameControl(
   }, []);
 
   const submit = useCallback(() => {
-    if (!current || inFlight.current) return;
-    const to = slugify(value);
+    const target = cardRef.current;
+    if (!target || inFlight.current) return;
     const newName = value.trim();
-    if (!to) return;
-    if (to === current && newName === currentName) {
+    if (!newName) return;
+    if (newName === name) {
       setOpen(false);
       return;
     }
@@ -85,9 +78,9 @@ export function useRenameControl(
     void (async () => {
       try {
         await beforeRef.current?.();
-        const res = await renameJob(current, to, newName);
+        await renameThread(target, newName);
         setOpen(false);
-        onRenamed?.(res.slug);
+        onRenamed?.();
       } catch (e: unknown) {
         setError(e instanceof Error ? e.message : String(e));
       } finally {
@@ -95,20 +88,9 @@ export function useRenameControl(
         setBusy(false);
       }
     })();
-  }, [current, currentName, onRenamed, value]);
+  }, [name, onRenamed, value]);
 
-  return {
-    slug: current,
-    open,
-    value,
-    preview: slugify(value),
-    error,
-    busy,
-    begin,
-    cancel,
-    setValue,
-    submit,
-  };
+  return { open, value, error, busy, begin, cancel, setValue, submit };
 }
 
 export function RenameButton({ state, visible }: { state: RenameControlState; visible: boolean }) {
@@ -117,7 +99,7 @@ export function RenameButton({ state, visible }: { state: RenameControlState; vi
       className="btn ghost"
       id="job-rename"
       hidden={!visible || state.open}
-      title="rename this job — the name on its card; the slug (and a live tmux session) follow"
+      title="rename this thread — the name on its card"
       onClick={state.begin}
     >
       ✎ rename
@@ -148,7 +130,7 @@ export function RenameRow({ state }: { state: RenameControlState }) {
             }
           }}
         />
-        <button className="btn" disabled={!state.preview || state.busy} onClick={state.submit}>
+        <button className="btn" disabled={!state.value.trim() || state.busy} onClick={state.submit}>
           rename
         </button>
         <button className="btn ghost" disabled={state.busy} onClick={state.cancel}>
@@ -158,15 +140,7 @@ export function RenameRow({ state }: { state: RenameControlState }) {
       {state.error ? (
         <div className="rename-hint err">✗ {state.error}</div>
       ) : (
-        <div className="rename-hint">
-          {state.preview ? (
-            <>
-              → slug <span className="slug">{state.preview}</span>
-            </>
-          ) : (
-            "→ a name needs at least one letter or digit"
-          )}
-        </div>
+        <div className="rename-hint">{state.value.trim() ? "→ the name on its card" : "→ a thread needs a name"}</div>
       )}
     </div>
   );

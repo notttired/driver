@@ -1,28 +1,28 @@
 import type { BoardModel } from "../../hooks/useBoard.ts";
 import { useCollapsedColumns } from "../../hooks/useCollapsedColumns.ts";
 import { isStateColumn, laneId } from "../../lib/columns.ts";
-import { jobKey } from "../../lib/jobKey.ts";
-import type { WebJob } from "../../lib/types.ts";
+import { cardKey } from "../../lib/jobKey.ts";
+import type { WebCard } from "../../lib/types.ts";
 import { ArchiveDrawer } from "./ArchiveDrawer.tsx";
 import { BoardBar } from "./BoardBar.tsx";
 import { BoardColumn } from "./Column.tsx";
 import { SortableColumns, useColumns } from "./DragProvider.tsx";
 import { JobCard } from "./JobCard.tsx";
 import { AddLane, LaneRemove, LaneTitle } from "./LaneControls.tsx";
-import { RetryAll, type RetryTarget } from "./RetryAll.tsx";
+import { RetryAll } from "./RetryAll.tsx";
 
 /** What a card can ask the app to do. Every write goes through the app's
  *  mutate so the board refreshes the same way whatever triggered it. */
 export interface BoardActions {
-  /** open the job overlay for a board key (jobKey()) */
+  /** open the card's overlay for a board key (cardKey()) */
   onOpenJob(key: string): void;
-  /** ⌘-click: open the job's directory in the editor (no overlay) */
-  onOpenDir(slug: string): void;
-  onRetry(targets: RetryTarget[]): Promise<void>;
-  /** open the new-job row */
+  /** ⌘-click: open the project's folder in the editor (no overlay) */
+  onOpenDir(): void;
+  onRetry(targets: WebCard[]): Promise<void>;
+  /** open the new-thread dialog */
   onNewJob(): void;
-  onUnarchive(slug: string): void;
-  onDeleteForever(slug: string): void;
+  onUnarchive(card: WebCard): void;
+  onDeleteForever(card: WebCard): void;
   /** a column of your own */
   onAddLane(name: string): void;
   onRenameLane(id: number, name: string): void;
@@ -39,11 +39,18 @@ export interface BoardViewProps {
 export function BoardView({ board, actions, onSearch }: BoardViewProps) {
   const { byColumn, archived } = board;
   const columns = useColumns();
-  const { isCollapsed, toggle } = useCollapsedColumns();
-  const renderCard = (j: WebJob) => <JobCard key={jobKey(j)} job={j} actions={actions} />;
+  const { isCollapsed, toggle } = useCollapsedColumns(board.slug);
+  const renderCard = (c: WebCard) => <JobCard key={cardKey(c)} card={c} actions={actions} />;
+  if (board.board && !board.project) {
+    return (
+      <main className="board board-empty" id="board">
+        <p className="empty-board">No project is open. Press + above, or ⌘T, to make one.</p>
+      </main>
+    );
+  }
   return (
     <>
-      <BoardBar total={(board.board?.jobs ?? []).filter((j) => !j.archived).length} onSearch={onSearch} />
+      <BoardBar total={(board.board?.threads ?? []).filter((c) => !c.archived).length} onSearch={onSearch} />
       <main className="board" id="board">
         <SortableColumns columns={columns}>
           {columns.map((col) => {
