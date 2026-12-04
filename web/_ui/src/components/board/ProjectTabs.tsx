@@ -1,5 +1,5 @@
 import { DndContext, MouseSensor, TouchSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
-import { SortableContext, arrayMove, horizontalListSortingStrategy, useSortable } from "@dnd-kit/sortable";
+import { SortableContext, arrayMove, rectSortingStrategy, useSortable } from "@dnd-kit/sortable";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 
 import { closeProject, createProject, editProject, orderProjects, reopenProject, type ProjectEdit } from "../../api/client.ts";
@@ -63,7 +63,7 @@ function SortableTab({ slug, children }: SortableTabProps) {
     <>
       {children({
         ref: setNodeRef,
-        style: { transform: transform ? `translate3d(${Math.round(transform.x)}px, 0, 0)` : undefined, transition: transition ?? undefined },
+        style: { transform: transform ? `translate3d(${Math.round(transform.x)}px, ${Math.round(transform.y)}px, 0)` : undefined, transition: transition ?? undefined },
         handle,
         dragging: isDragging,
       })}
@@ -215,7 +215,7 @@ export function ProjectTabs({ projects, current, onSelect, onNew, onChanged, onT
     <div className="project-tabs" id="project-tabs" data-no-drag>
       <div className="project-row" role="tablist" aria-label="projects">
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
-          <SortableContext items={sortIds} strategy={horizontalListSortingStrategy}>
+          <SortableContext items={sortIds} strategy={rectSortingStrategy}>
             {shown.map((p) => {
               const tok = projectToken(p);
               const selected = p.slug === current;
