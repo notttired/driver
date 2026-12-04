@@ -4,8 +4,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -739,27 +741,46 @@ func openAt(t *testing.T, version int, stmts ...string) *Store {
 }
 
 func TestMigrateV17(t *testing.T) {
+	dir := t.TempDir()
+	says := func(tab, status string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(dir, tab), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, tab, "status.json"), []byte(status), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	says("open-1/t10", `{"state":"idle","ts":160}`)
+	says("open-1/t11", `{"state":"working","ts":170}`)
+	says("open-1/t14", `{"state":"dialog"}`)
+	says("open-1/t12", `{"state":"idle","ts":140}`)
+	says("shut-3/t30", `{"state":"working","ts":340}`)
+	says("draft-5/t50", `not json`)
 	s := openAt(t, 16,
 		`INSERT INTO jobs (id, slug, name, state, model, color, notes, lane_id, started_at, finished_at, updated_at) VALUES
 			(1, 'open', 'Open', 'working', 'm', 'red', 'n', 0, 100, 0, 180),
 			(2, 'parked', '', 'blocked', '', '', '', 5, 200, 0, 280),
 			(3, 'shut', 'Shut', 'done', '', '', '', 0, 300, 350, 350),
 			(4, 'gone', '', 'done', '', '', '', 0, 400, 450, 450),
-			(5, 'draft', '', '', '', '', '', 0, 0, 0, 500)`,
+			(5, 'draft', '', 'ready', '', '', '', 0, 0, 0, 500)`,
 		`UPDATE jobs SET archived_at = 460, archived_name = 'gone-4' WHERE id = 4`,
-		`INSERT INTO threads (id, job_id, name, pi_session, tmux, started_at, closed_at, attention_at) VALUES
+		strings.ReplaceAll(`INSERT INTO threads (id, job_id, name, pi_session, tmux, started_at, closed_at, attention_at) VALUES
 			(10, 1, 'Open', '/j/open-1/t10/session.jsonl', 'drv-open-1-t10', 100, 0, 0),
 			(11, 1, 'CI', '/j/open-1/t11/session.jsonl', 'drv-open-1-t11', 110, 0, 7),
 			(12, 1, 'Old', '/j/open-1/t12/session.jsonl', 'drv-open-1-t12', 120, 150, 0),
+			(13, 1, 'Late', '/j/open-1/t13/session.jsonl', 'drv-open-1-t13', 130, 0, 0),
+			(14, 1, 'Asking', '/j/open-1/t14/session.jsonl', 'drv-open-1-t14', 140, 0, 0),
 			(20, 2, 'parked', '/j/parked-2/t20/session.jsonl', 'drv-parked-2-t20', 200, 0, 0),
 			(30, 3, 'Shut', '/j/shut-3/t30/session.jsonl', 'drv-shut-3-t30', 300, 351, 0),
 			(31, 3, 'Side', '/j/shut-3/t31/session.jsonl', 'drv-shut-3-t31', 310, 352, 0),
 			(32, 3, 'Early', '/j/shut-3/t32/session.jsonl', 'drv-shut-3-t32', 320, 330, 0),
-			(40, 4, 'gone', '/j/gone-4/t40/session.jsonl', '', 400, 451, 0)`,
+			(40, 4, 'gone', '/j/gone-4/t40/session.jsonl', '', 400, 451, 0),
+			(50, 5, 'draft', '/j/draft-5/t50/session.jsonl', 'drv-draft-5-t50', 490, 0, 0)`, "/j/", dir+"/"),
 		`INSERT INTO lanes (id, name, position) VALUES (5, 'Awaiting Review', 0), (6, 'Later', 1)`,
 		`INSERT INTO board_order ("column", position, job_id) VALUES ('lane:5', 0, 2), ('working', 0, 1), ('done', 0, 3)`,
 		`INSERT INTO kv VALUES ('board-columns', '["draft","lane:6","working","blocked","done","lane:5"]'),
-			('tab-order:1', '[11,10]'), ('done-tabs:3', '[30,31]')`,
+			('tab-order:1', '[11,12,10]'), ('done-tabs:3', '[30,31]')`,
 	)
 	project := func(slug string) *Job {
 		t.Helper()
@@ -801,11 +822,17 @@ func TestMigrateV17(t *testing.T) {
 		t.Fatalf("projects: %d", len(active))
 	}
 
-	if a, b := thread(10), thread(11); a.State != "working" || b.State != "working" || a.Archived() || b.Archived() || a.UpdatedAt != 180 || b.AttentionAt != 7 || a.Tmux != "drv-open-1-t10" {
-		t.Fatalf("an open tab is a card in the state its job had, its pi untouched: %+v %+v", a, b)
+	if a, b := thread(10), thread(11); a.State != "blocked" || b.State != "working" || a.Archived() || b.Archived() || a.UpdatedAt != 160 || b.UpdatedAt != 170 || b.AttentionAt != 7 || a.AttentionAt != 0 || a.Tmux != "drv-open-1-t10" {
+		t.Fatalf("an open tab is a card in the state its own pi last reported, since when it reported it, its pi and its ring untouched: %+v %+v", a, b)
+	}
+	if late, asking := thread(13), thread(14); late.State != "working" || late.UpdatedAt != 180 || asking.State != "blocked" || asking.UpdatedAt != 180 {
+		t.Fatalf("a tab whose pi left no word takes its job's state, and one with no time its job's: %+v %+v", late, asking)
+	}
+	if th := thread(50); th.State != "ready" || th.UpdatedAt != 500 {
+		t.Fatalf("a tab whose status cannot be read takes its job's state: %+v", th)
 	}
 	if old := thread(12); old.State != "done" || old.ArchivedAt != 150 || old.FinishedAt != 150 {
-		t.Fatalf("a closed tab is an archived card: %+v", old)
+		t.Fatalf("a closed tab is an archived card, whatever its pi last said: %+v", old)
 	}
 	if th := thread(20); th.State != "blocked" || th.LaneID != 0 {
 		t.Fatalf("a parked job's tab sits in its state's column: %+v", th)
@@ -818,8 +845,8 @@ func TestMigrateV17(t *testing.T) {
 	}
 
 	order, err := s.CardOrder(open.ID)
-	if err != nil || !equalInts(order["working"], []int64{11, 10}) {
-		t.Fatalf("cards keep the tab order: %v %v", order, err)
+	if err != nil || !equalInts(order["working"], []int64{11, 13}) || !equalInts(order["blocked"], []int64{10, 14}) {
+		t.Fatalf("each card is in its own state's column, in tab order: the tabs you placed, then the rest as they were opened: %v %v", order, err)
 	}
 	if order, _ := s.CardOrder(shut.ID); !equalInts(order["blocked"], []int64{30, 31}) {
 		t.Fatalf("a closed project's cards: %v", order)

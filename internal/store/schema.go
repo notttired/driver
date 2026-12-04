@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strconv"
+
+	"driver/internal/pi"
 )
 
 // migrations is the append-only list of schema steps; migrations[i] brings a
@@ -529,19 +532,24 @@ func moveToProjects(tx *sql.Tx) error {
 }
 
 func moveTabs(tx *sql.Tx, j oldJob) error {
-	type tab struct{ id, closed int64 }
-	rows, err := tx.Query(`SELECT id, closed_at FROM threads WHERE job_id = ? ORDER BY id`, j.id)
+	type tab struct {
+		id, closed int64
+		session    string
+	}
+	rows, err := tx.Query(`SELECT id, closed_at, pi_session FROM threads WHERE job_id = ? ORDER BY id`, j.id)
 	if err != nil {
 		return err
 	}
 	var tabs []tab
+	byID := map[int64]tab{}
 	for rows.Next() {
 		var t tab
-		if err := rows.Scan(&t.id, &t.closed); err != nil {
+		if err := rows.Scan(&t.id, &t.closed, &t.session); err != nil {
 			rows.Close()
 			return err
 		}
 		tabs = append(tabs, t)
+		byID[t.id] = t
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -549,14 +557,12 @@ func moveTabs(tx *sql.Tx, j oldJob) error {
 	}
 	job := strconv.FormatInt(j.id, 10)
 	kept := map[int64]bool{}
-	state := j.state
 	switch j.state {
 	case "ready", "working", "blocked", "":
 		for _, t := range tabs {
 			kept[t.id] = t.closed == 0
 		}
 	case "done":
-		state = "blocked"
 		reopen, _, err := kvIDs(tx, "done-tabs:"+job)
 		if err != nil {
 			return err
@@ -578,23 +584,41 @@ func moveTabs(tx *sql.Tx, j oldJob) error {
 	if err != nil {
 		return err
 	}
-	ids := make([]int64, 0, len(tabs))
-	for _, t := range tabs {
-		ids = append(ids, t.id)
+	order := make([]int64, 0, len(tabs))
+	placed := map[int64]bool{}
+	for _, id := range saved {
+		if _, ok := byID[id]; ok && !placed[id] {
+			placed[id] = true
+			order = append(order, id)
+		}
 	}
-	column := oldJob{state: state}.column()
-	position := 0
-	for _, id := range ApplyColumnOrder(ids, saved) {
+	for _, t := range tabs {
+		if !placed[t.id] {
+			order = append(order, t.id)
+		}
+	}
+	position := map[string]int{}
+	for _, id := range order {
 		if !kept[id] {
 			continue
 		}
-		if _, err := tx.Exec(`UPDATE threads SET state = ?, updated_at = ? WHERE id = ?`, state, j.updated, id); err != nil {
+		state, at := j.state, j.updated
+		if j.state == "done" {
+			state = "blocked"
+		} else if said, when := tabStatus(byID[id].session); said != "" {
+			state = said
+			if when != 0 {
+				at = when
+			}
+		}
+		column := oldJob{state: state}.column()
+		if _, err := tx.Exec(`UPDATE threads SET state = ?, updated_at = ? WHERE id = ?`, state, at, id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO card_order (job_id, "column", position, thread_id) VALUES (?, ?, ?, ?)`, j.id, column, position, id); err != nil {
+		if _, err := tx.Exec(`INSERT INTO card_order (job_id, "column", position, thread_id) VALUES (?, ?, ?, ?)`, j.id, column, position[column], id); err != nil {
 			return err
 		}
-		position++
+		position[column]++
 	}
 	for _, t := range tabs {
 		if kept[t.id] {
@@ -605,6 +629,23 @@ func moveTabs(tx *sql.Tx, j oldJob) error {
 		}
 	}
 	return nil
+}
+
+func tabStatus(session string) (string, int64) {
+	if session == "" {
+		return "", 0
+	}
+	st, found, err := pi.ReadStatus(filepath.Join(filepath.Dir(session), "status.json"))
+	if err != nil || !found {
+		return "", 0
+	}
+	switch st.State {
+	case "":
+		return "", 0
+	case "ready", "working":
+		return st.State, st.TS
+	}
+	return "blocked", st.TS
 }
 
 func oldLanes(tx *sql.Tx) ([]Lane, error) {

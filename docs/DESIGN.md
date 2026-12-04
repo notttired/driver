@@ -235,8 +235,12 @@ usage, accounts, self-update) is left out on purpose.
   (`card_order`). The move turns each active job into an open project (a
   done one into a closed project whose tabs DONE closed come back when it
   is reopened; an archived one is left as it is and listed nowhere), each
-  open tab into a card in the column its job's state names, in tab order,
-  each closed tab into an archived card, and a job parked in a lane into a
+  open tab into a card in the column its own pi's state names (its
+  `status.json`, read once by the move, which also dates the card; its
+  job's state when its pi left no word) — a job's state was its tabs'
+  folded together, so six idle tabs of a working job would otherwise have
+  landed in WORKING and rung a tick later — in tab order, each closed tab
+  into an archived card, and a job parked in a lane into a
   project labelled with the lane's name; every project gets a copy of the
   lanes and of the column order, and the tabs follow the board as it
   read, column by column.
