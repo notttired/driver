@@ -6,6 +6,24 @@ Each entry names its commit; the schema version it moved `driver.db` to is
 given where there was one. [docs/DESIGN.md](docs/DESIGN.md) has the reasoning
 behind each, [docs/API.md](docs/API.md) the wire contract.
 
+## 2026-12-04
+
+- **Each project is its own board, and its cards are threads** (`1889db0`,
+  schema v17). Jobs had grown into long-lived projects with many threads
+  each, so the threads are what the board shows now. Every job that was
+  active is a project: a tab under the top bar with a board of its own.
+  Every tab that was open is a card on it, in the column its own pi's state
+  names, and done on one thread leaves the others running. NEW THREAD (⌘N)
+  is a blank conversation with a name and a model; fork (⌘D) is a card's own
+  action. A project is made with `+` or ⌘T, closed with ✕ or ⌘W on a bare
+  board and brought back with ⌘⇧T; ⌘⇧] / ⌘⇧[ move between projects and
+  ⌘] / ⌘[ between cards. Columns of your own, their order and the notes are
+  each project's. A thread opened blank hears the others only from when it
+  opened, with one line for each thread that was open before it. Done jobs
+  became closed projects; archived jobs stay in the database and are shown
+  nowhere. Forking a whole job, the tab row in the overlay and the launch
+  form's directory are gone.
+
 ## 2026-12-01
 
 - **A tab's issue is its own to keep current, whoever wrote it** (`e4d5dd7`). pi
